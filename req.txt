@@ -1,0 +1,250 @@
+Build Prompt: AI System Design Interviewer (working name: InterviewBoard)
+Spec for a coding agent · MERN + voice service · December 13, 2026
+0. How to use this document
+Give the whole document to your coding agent as its task. Tell it to work one milestone at a time (section 4), stop after each, run tests and summarize before continuing. Anything not specified here: choose the simplest option, list it under Assumptions in the summary, and continue.
+1. Goal and principles
+Build a web app where a candidate practices system design with an AI interviewer that behaves like a real one: it gives a vague problem, lets the candidate drive, watches the Excalidraw whiteboard, listens to speech, probes weaknesses, and finally returns a scorecard.
+Principles (do not violate):
+1.  The whiteboard is read from Excalidraw element JSON converted to a compact graph, never from screenshots.
+2.  Speech, drawing and cursor are one timeline of timestamped events, fused into a single candidate turn before the LLM sees it.
+3.  A rule-based Director decides WHAT the interviewer does next. The LLM only judges answers and phrases the utterance.
+4.  Models are open-source (Qwen family) behind an OpenAI-compatible API; the provider is swappable by env var.
+5.  Rubric, hidden requirements and problem metadata stay on the server. Never send them to the client.
+6.  Build text mode first, voice second. Everything must work with typed input before voice is added.
+2. Tech stack
+Layer
+Choice
+Web
+React 18, Vite, TypeScript, @excalidraw/excalidraw, Zustand, Tailwind, socket.io-client, React Router
+API
+Node 20, Express, TypeScript (strict), Socket.IO, Mongoose, Zod, pino, JWT in httpOnly cookie
+Data
+MongoDB (users, sessions, scorecards), Redis (live session state, rate limits, Socket.IO adapter)
+LLM
+openai npm SDK pointed at an OpenAI-compatible server: Ollama or vLLM locally, or Together/Fireworks/OpenRouter hosted. FAST_MODEL ~ Qwen3 4B-8B, SMART_MODEL ~ Qwen3 14B-32B
+Voice service
+Python 3.11, FastAPI + WebSocket, faster-whisper (word timestamps), Silero VAD, Kokoro or Piper TTS
+Shared
+npm workspaces package with Zod schemas and TS types used by web and api
+Ops
+Docker Compose (web, api, mongo, redis, voice, optional vllm), GitHub Actions CI
+Tests
+Vitest, Supertest, Playwright smoke test, session replay harness (section 14)
+3. Repository layout
+/apps/web             React client
+/apps/api             Express + Socket.IO + interview engine
+/services/voice       FastAPI voice service
+/packages/shared      zod schemas, event types, constants
+/content/problems     one JSON file per problem
+/docker-compose.yml
+/.env.example
+4. Milestones and acceptance criteria
+• M0 Scaffold. Monorepo, Docker Compose, lint/format, CI, health endpoints. Acceptance: docker compose up starts all services.
+• M1 Canvas pipeline (no AI). Excalidraw page, event bus, toGraph, change log, classification, debounced commit, cursor dwell, a debug panel showing the live graph, diffs and revisions. Acceptance: scripted draw/erase/redraw scenarios produce the expected diffs in unit tests.
+• M2 Interview engine, text mode. Problem bank loader, session state, phases, Director, turn assembler, rubric evaluator, LLM calls, chat panel. Acceptance: a full interview runs from intro to wrap-up through typed messages; the interviewer asks one question at a time and never reveals the rubric.
+• M3 Scoring and history. Scorecard generation, persistence, auth, dashboard, adaptive next-problem selection. Acceptance: a finished session produces a scorecard with evidence quotes and timestamps.
+• M4 Voice. Audio capture, streaming STT, endpointing, streaming TTS, barge-in, backchannel. Acceptance: a spoken interview works end to end; barge-in stops speech within 300 ms.
+• M5 Multimodal fusion. Word-timestamp alignment of deictic words to cursor and draw events. Acceptance: saying 'this handles the writes' while hovering a box yields '[pointing at: Order Service] ...' in the turn record.
+• M6 Hardening. Replay harness, rate limits, error paths, README. Acceptance: CI green, replay suite passes.
+In M2 (text mode) cursor dwell is attached to typed messages as annotations, so the fusion design is exercised before voice exists.
+5. Shared event schema (packages/shared)
+All client timestamps use one clock: t = performance.now() minus serverOffset, where serverOffset is computed at socket connect (ping/pong) and recomputed every 60 s.
+type GraphNode = { id: string; kind: string; label: string }
+type GraphEdge = { id: string; from: string; to: string; label?: string }
+type Graph = { nodes: GraphNode[]; edges: GraphEdge[]; notes: string[] }
+
+type ChangeOp = {
+  op: 'add' | 'remove' | 'update'
+  elementId: string
+  kind: string
+  label: string
+  t: number
+  lifetimeMs?: number     // set on remove
+  speechNearby?: boolean  // speech within +-3 s
+}
+
+type DiagramCommit = {
+  type: 'diagram_commit'
+  t: number
+  graph: Graph
+  netDiff: { added: string[]; removed: string[]; updated: string[] }
+  revisions: Array<{ replaced: string; with: string; afterMs: number }>
+  archivedAttempt?: Graph   // set on bulk clear
+}
+
+type CursorDwell = { type: 'cursor_dwell'; elementId: string | null; x: number; y: number; startT: number; endT: number }
+
+type SpeechSegment = {
+  type: 'speech_final'
+  text: string
+  words: Array<{ w: string; start: number; end: number }>
+  startT: number
+  endT: number
+}
+
+type UserText = { type: 'user_text'; text: string; t: number }
+6. Client: canvas pipeline (apps/web)
+6.1 onChange. Hook Excalidraw onChange. Keep a Map of elementId to { version, firstSeenAt, label }. Elements with isDeleted true are used only to detect removals.
+6.2 toGraph(elements). Nodes: rectangles, ellipses, diamonds, and any shape with bound text (text linked through containerId). Edges: arrows, using startBinding.elementId and endBinding.elementId; the arrow label comes from its bound text. Free text not bound to anything goes to notes. Strip coordinates, seeds and versions. Arrows with an unbound end are kept as edges with a null endpoint.
+6.3 Change log. Append-only array of ChangeOp, flushed to the server in batches. Do not classify on the client; classify on the server so thresholds can change without a redeploy. Undo (Ctrl+Z): detect by version regression or isDeleted flipping, and log it as remove.
+6.4 Debounce. Commit 2000 ms after the last change. Also flush immediately when a speech_final or user_text event is about to be sent, so a turn always carries the latest diagram. Skip the commit when the net diff is empty.
+6.5 Cursor dwell. Use onPointerUpdate, sampled at about 15 Hz. Hit-test against element bounding boxes padded by 8 px; if several match, pick the smallest or topmost. A dwell is the cursor staying on one element (or on empty canvas) for at least 500 ms. Emit dwell segments with start and end. A dwell of 8 s or more with no speech is a hesitation signal.
+6.6 Bulk clear. If more than 60 percent of elements are removed at once, include the previous graph as archivedAttempt in the next commit.
+7. Server: change classification (apps/api)
+Constants (configurable): SCRATCH_MS = 5000, REVISION_WINDOW_MS = 30000, SPEECH_WINDOW_MS = 3000.
+Pattern
+Treatment
+Added then removed under SCRATCH_MS with no speech nearby
+Scratch. Discard.
+Removed after SCRATCH_MS or with speech nearby, then replaced within REVISION_WINDOW_MS
+Design revision. Store as { replaced, with, afterMs }.
+Removed, nothing replaces it
+Abandoned. Low-priority note.
+Moved or relabeled
+Refinement. Merge into current state, no event.
+Back-and-forth A to B to A
+Hesitation. Raise a pending probe about the trade-off.
+Bulk clear
+Archive the previous attempt, reset the current graph.
+Revisions become pendingProbes in session state. Each probe has seenByInterviewer = false until it is asked, so nothing is asked twice.
+8. Interview engine (apps/api)
+8.1 Session state (Redis while live, snapshotted to Mongo):
+type SessionState = {
+  sessionId: string; problemId: string; durationMin: 30 | 45 | 60
+  startedAt: number
+  phase: Phase; phaseStartedAt: number
+  requirements: string[]            // clarified by the candidate
+  decisions: Array<{ what: string; reason?: string; t: number }>
+  graph: Graph
+  revisionHistory: Array<{ replaced: string; with: string; t: number }>
+  rubric: Record<string, { covered: boolean; t?: number; quote?: string }>
+  hintsUsed: Array<{ level: 1 | 2 | 3 | 4 | 5; rubricItem: string; t: number }>
+  pendingProbes: Array<{ text: string; source: string; seenByInterviewer: boolean }>
+  transcript: Array<{ role: 'candidate' | 'interviewer'; text: string; t: number; interrupted?: boolean }>
+  lastCandidateActivityT: number
+}
+8.2 Phases and time budgets (percent of total duration; minutes shown for 45):
+Phase
+%
+Min
+Required coverage to advance
+intro
+4
+2
+candidate restated the problem
+requirements
+14
+6
+at least 3 clarifying questions, functional vs non-functional split, scale stated, out-of-scope stated
+estimation
+10
+5
+QPS derived from users, read/write split, storage estimate
+api_data
+10
+4
+core endpoints, main entities, storage choice with a reason
+high_level
+22
+10
+each core use case traced end to end, each requirement mapped to a component
+deep_dive
+26
+12
+1-2 areas covered beyond buzzwords, with trade-offs
+failure
+10
+4
+single points of failure, replication or failover, monitoring
+wrap_up
+4
+2
+candidate summarizes
+Phases are a guide, not a rail. Track coverage per rubric item regardless of the current phase (a candidate who mentions caching during requirements still gets credit). Advance when the required items are covered OR the budget is exceeded by 20 percent; the interviewer then says time is short and moves on.
+8.3 Turn assembler. A candidate turn starts at speech start (or the first typed character) and ends when endpointing fires (voice) or the message is sent (text). Build one record:
+Candidate turn (14 s):
+Speech: 'Orders come in through [API Gateway], this handles auth...'
+Pointing sequence: API Gateway -> Order Service -> Kafka
+Drawn during turn: +Kafka, +arrow Order Service -> Kafka
+Current diagram: <graph as compact text>
+Silence before turn: 3 s
+Bracketed names are resolved pointing targets (section 11).
+8.4 Rubric evaluator. After every candidate turn, call FAST_MODEL with the turn record, the current phase's rubric items and the problem's expected components. Require JSON validated by Zod: covered items with a short quote, decisions made, factual errors, and whether the candidate asked the interviewer a question. Retry once on invalid JSON, then skip the update. Never crash the interview.
+8.5 Director decision procedure. Run in this order and stop at the first match. Output a Directive { intent, targetItem?, constraints }:
+1.  Candidate silent for more than 25 s: nudge with an open question about their thinking.
+2.  Factual error in the last turn: probe it; do not correct it directly the first time.
+3.  Candidate asked the interviewer a question: answer briefly from the hidden requirements, only the part asked.
+4.  Phase complete or over budget: transition to the next phase.
+5.  A required rubric item is missing for this phase: ask a leading question for it.
+6.  Unseen pendingProbe and the candidate just paused: ask it.
+7.  Otherwise: backchannel only and let the candidate continue.
+8.6 Hint ladder per rubric item: level 1 silence or backchannel, 2 open nudge, 3 directed question, 4 soft hint, 5 explicit hint. Escalate only when the candidate is still stuck after the previous level. Record every level in hintsUsed.
+8.7 Utterance generation. Give the model the Directive, the last 6 transcript turns, the current graph, the phase and the interviewer system prompt (section 9). Hard limits: at most 3 sentences, exactly one question, no rubric words, never reveal the answer. Use FAST_MODEL for backchannel, nudges and transitions; SMART_MODEL for probes, error handling and the scorecard. Stream tokens.
+8.8 Time pressure. At 70 percent of a phase's budget the interviewer may warn once; at 120 percent it moves on.
+9. Prompts
+Interviewer system prompt (store in /apps/api/prompts/interviewer.md):
+You are a senior engineer conducting a system design interview. Be professional, warm but neutral, and concise.
+Rules:
+- Ask exactly one question at a time. Never more than 3 sentences.
+- Never reveal the solution, the rubric, or hidden requirements unless the candidate asks a clarifying question about them; then answer only what was asked.
+- Do not praise excessively. Short acknowledgements are fine (okay, right, I see).
+- Follow the DIRECTIVE you are given exactly. Do not invent your own agenda.
+- Refer to the candidate's own choices and diagram elements by name.
+- If the candidate is stuck, give the smallest hint that fits the hint level in the directive.
+- Speak naturally, as in a spoken conversation: no lists, no markdown, no emojis.
+Evaluator prompt: 'You are a strict evaluator. Given the turn record and the rubric items, return JSON only, matching the schema. Mark an item covered only if the candidate explicitly said or drew it, with a quote under 25 words. Do not give credit for buzzwords without reasoning.'
+Scorecard prompt: 'Given the full transcript, rubric state, hints used, revisions and phase timings, score each dimension 1-4 with at least one evidence quote and timestamp, list the top strengths and top gaps, and give 3 concrete practice recommendations. JSON only.'
+Put stable text (system prompt, rubric, problem description) at the start of every prompt and variable text last, so vLLM prefix caching is effective.
+10. Problem bank (content/problems)
+Schema per problem, validated with Zod at startup:
+type Problem = {
+  id: string; title: string; level: 'beginner' | 'intermediate' | 'advanced'
+  prompt: string                    // vague, one or two sentences
+  coreConcepts: string[]
+  hiddenRequirements: string[]      // revealed only when asked
+  expectedScale: Record<string, string>
+  expectedComponents: string[]
+  deepDiveOptions: string[]
+  probes: string[]
+  curveballs: string[]
+  commonMistakes: string[]
+  rubricOverrides?: Record<string, string[]>
+}
+Author these in full first: url-shortener (beginner), news-feed (intermediate), chat-system (intermediate). Add stubs for pastebin, rate-limiter, notification-system, ride-hailing, video-streaming, distributed-kv-store, search-autocomplete and payment-system.
+Example, url-shortener: prompt 'Design a service like bit.ly.' Hidden requirements: custom aliases, link expiry, click analytics. Scale: 100M new links a day, 100:1 read to write. Components: API servers, ID generator, key-value store, cache, load balancer. Deep dives: unique short-code generation without collisions, hot key for a viral link. Probes: the same URL shortened twice, abuse and spam. Curveballs: multi-region, near real-time analytics. Common mistakes: public auto-increment IDs, no cache.
+Next-problem selection (no randomness): a new user starts at beginner; move up a level when the average score of the last two sessions at a level is 3 or more; if one dimension is repeatedly below 2, pick the unseen problem whose coreConcepts best target it; avoid repeats until the level is exhausted; always allow manual choice.
+11. Deixis alignment (M5)
+For each speech_final, use the word timestamps. For every deictic word (this, that, these, those, here, there, it, over here), find the cursor dwell overlapping the word's time within +-1000 ms; if none, find a draw event within +-1000 ms. Insert [pointing at: X] or [drew: Y] after the word. If several candidates exist, prefer the one with the largest overlap. Also build the ordered pointing sequence for the whole turn by collecting dwells in order and removing consecutive duplicates. If the cursor was on empty canvas, include the coordinates and the two nearest elements.
+12. Voice service (M4)
+The browser captures 16 kHz mono PCM with an AudioWorklet and sends chunks over Socket.IO to the API, which relays them to the voice service over an internal WebSocket (single auth point). The voice service does the following:
+• Silero VAD plus streaming faster-whisper; emits speech_partial and speech_final with word timestamps.
+• Endpointing: default 900 ms of silence (configurable 600-1200). Extend by 600 ms when the transcript ends with a continuation word (so, and, but, because, um, uh) or when a draw event occurred in the last 700 ms. Never end a turn mid-stroke.
+• TTS: LLM tokens stream into a sentence splitter; each sentence is synthesized immediately and sent as audio chunks. The client plays them through a Web Audio queue.
+• Barge-in: client-side VAD detects user speech during playback and sends barge_in; the client stops playback at once, the API aborts the LLM stream and TTS, and the interrupted interviewer line is stored truncated with interrupted = true.
+• Backchannel: pre-render short clips (mm-hm, okay, right, I see). Play one when the candidate has spoken continuously for 12-15 s and pauses for at least 400 ms. Never overlap real speech; at most one every 20 s.
+• Speculative drafting: while the candidate speaks, draft the likely next probe after each sentence; discard it if the candidate keeps going.
+• Latency targets: end of speech to first audio under 1.8 s on GPU, under 3 s hosted.
+• Audio is not stored by default, only transcripts.
+13. API surface
+REST: POST /auth/register, POST /auth/login, POST /auth/logout, GET /me, GET /problems (public fields only), POST /sessions (problemId or auto, duration), GET /sessions, GET /sessions/:id, GET /sessions/:id/scorecard.
+Socket events, client to server: session:join, diagram:commit, change:batch, cursor:dwell, user:text, audio:chunk, barge_in, session:end. Server to client: interviewer:token, interviewer:done, interviewer:audio, phase:changed (name and remaining time only), session:ended, error.
+14. Data models and testing
+Mongo collections: users; sessions (config, final state snapshot, transcript, capped event log, diagram snapshots per phase, scorecardId); scorecards (dimension scores, evidence, timeline of phase durations, hints, revisions, recommendations). Index sessions by userId and startedAt.
+Testing:
+• Unit: toGraph, classification rules, dwell detection, deixis alignment, director decisions, problem selection.
+• Replay harness: record a session as a JSON event log (all client events with timestamps); replay it through the assembler and Director with a mock LLM and assert the directives. Include at least 5 recorded scenarios: silent draw-erase-redraw, long silence, a candidate who skips estimation, back-and-forth between two databases, and a bulk clear.
+• Golden tests for the Zod-validated LLM outputs using fixture responses.
+• Playwright smoke test: start a session, draw two boxes, send a message, get a reply.
+15. Config, security, failure handling
+Env vars: MONGO_URL, REDIS_URL, JWT_SECRET, LLM_BASE_URL, LLM_API_KEY, FAST_MODEL, SMART_MODEL, VOICE_SERVICE_URL, ENDPOINT_SILENCE_MS, PORT.
+• Validate every socket payload with Zod; rate limit per user and per socket.
+• Never trust client timestamps for scoring; use server receive time for phase timing and client time only for alignment.
+• Strip rubric, hidden requirements and probes from every client response.
+• If the LLM is unreachable or slow (over 8 s), send a short fallback line ('Give me a second.') and retry once. Never leave the candidate in silence without feedback.
+• Cap session length and event log size.
+16. Rules for the agent
+• Work one milestone at a time. After each: run tests, summarize what was built, list assumptions, and wait.
+• TypeScript strict everywhere; share types through packages/shared.
+• No secrets in the repo; provide .env.example.
+• Do not add features beyond this spec without asking. Prefer small, tested modules over large files.
+• Keep the Director deterministic and unit tested; the LLM must never decide phase transitions.

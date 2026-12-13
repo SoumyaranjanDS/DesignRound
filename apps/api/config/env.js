@@ -1,0 +1,33 @@
+import dotenv from 'dotenv';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+// Load workspace root .env first if present, then local apps/api/.env
+dotenv.config({ path: resolve(__dirname, '../../../.env') });
+dotenv.config({ path: resolve(__dirname, '../.env') });
+
+const defaultModel = process.env.LLM_MODEL || 'qwen/qwen3.8-27b';
+
+export function getEnv() {
+  const model = process.env.LLM_MODEL || 'qwen/qwen3.8-27b';
+  return {
+    port: Number(process.env.PORT || 5000),
+    clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+    mongoUrl: process.env.MONGO_URL || process.env.MONGO_URI || '',
+    redisUrl: process.env.REDIS_URL || '',
+    jwtSecret: process.env.JWT_SECRET || '',
+    llmBaseUrl: process.env.LLM_BASE_URL || 'https://api.groq.com/openai/v1',
+    llmApiKey: process.env.LLM_API_KEY || '',
+    llmModel: model,
+    fastModel: process.env.FAST_MODEL || model,
+    smartModel: process.env.SMART_MODEL || model,
+    voiceServiceUrl: process.env.VOICE_SERVICE_URL || 'http://localhost:8000',
+    endpointSilenceMs: Number(process.env.ENDPOINT_SILENCE_MS || 900),
+  };
+}
+
+export const env = {
+  ...getEnv(),
+  llmModel: defaultModel,
+};

@@ -86,11 +86,14 @@ export function WhiteboardWorkspace({
   tokenUsage = null,
   micEnabled = false,
   userSpeaking = false,
-  liveTranscript = '',
-  voiceEngine = 'live_speech',
   headsetMode = false,
+  pttMode = false,
+  voiceNotice = '',
   onToggleMic,
   onToggleHeadset,
+  onTogglePttMode,
+  onStartPtt,
+  onStopPtt,
   onFlushSpeech,
   onStopSpeaking,
   onTogglePause,
@@ -261,7 +264,11 @@ export function WhiteboardWorkspace({
 
       {/* Customized Excalidraw Studio Canvas */}
       <main className="flex-1 min-h-0 flex">
-        <div className="designround-canvas flex-1 min-w-0 h-full relative">
+        <div
+          className="designround-canvas flex-1 min-w-0 h-full relative"
+          onKeyDownCapture={() => pipelineRef.current?.notifyTyping()}
+          onInputCapture={() => pipelineRef.current?.notifyTyping()}
+        >
           <Excalidraw
             theme={theme}
             excalidrawAPI={(api) => {
@@ -309,11 +316,14 @@ export function WhiteboardWorkspace({
         paused={paused}
         micEnabled={micEnabled}
         userSpeaking={userSpeaking}
-        liveTranscript={liveTranscript}
-        voiceEngine={voiceEngine}
         headsetMode={headsetMode}
+        pttMode={pttMode}
+        voiceNotice={voiceNotice}
         onToggleMic={onToggleMic}
         onToggleHeadset={onToggleHeadset}
+        onTogglePttMode={onTogglePttMode}
+        onStartPtt={onStartPtt}
+        onStopPtt={onStopPtt}
         onFlushSpeech={onFlushSpeech}
         onStopSpeaking={onStopSpeaking}
         onTogglePause={onTogglePause}

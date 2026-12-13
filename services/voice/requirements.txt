@@ -2,3 +2,8 @@ fastapi==0.115.12
 uvicorn[standard]==0.34.2
 httpx==0.28.1
 pytest==8.3.5
+numpy>=1.26.0
+kokoro-onnx>=0.6.1
+# Optional alternatives:
+# piper-tts>=1.2.0
+# faster-whisper>=1.1.0

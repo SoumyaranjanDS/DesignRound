@@ -82,12 +82,41 @@ function isRetryableError(err) {
   );
 }
 
+function parseRetryAfterMs(err) {
+  const rawHeader =
+    err?.headers?.get?.('retry-after') ??
+    err?.headers?.['retry-after'] ??
+    err?.response?.headers?.['retry-after'];
+  if (rawHeader !== undefined && rawHeader !== null) {
+    const num = Number(rawHeader);
+    if (Number.isFinite(num) && num >= 0) {
+      return Math.round(num * 1000);
+    }
+  }
+  const msg = String(err?.message || '');
+  const match = /try again in ([0-9.]+)s/i.exec(msg);
+  if (match) {
+    const sec = Number(match[1]);
+    if (Number.isFinite(sec) && sec >= 0) {
+      return Math.round(sec * 1000);
+    }
+  }
+  return null;
+}
+
 /**
- * Runs an async LLM call with timeout + exponential backoff on 429 / transient errors.
+ * Runs an async LLM call with timeout + bounded exponential backoff on 429 / transient errors.
+ * Respects short Groq `retry-after` hints without stalling the turn for 20+ seconds.
  */
 export async function callWithRetryAndTimeout(
   fn,
-  { timeoutMs = 8000, maxRetries = 2, baseDelayMs = 400, externalSignal = null } = {}
+  {
+    timeoutMs = 7000,
+    maxRetries = 1,
+    baseDelayMs = 400,
+    maxRetryWaitMs = 3200,
+    externalSignal = null,
+  } = {}
 ) {
   let lastError = null;
 
@@ -115,7 +144,11 @@ export async function callWithRetryAndTimeout(
       if (externalSignal?.aborted || attempt >= maxRetries || !isRetryableError(err)) {
         throw err;
       }
-      const delay = baseDelayMs * 2 ** attempt;
+      const hintedMs = parseRetryAfterMs(err);
+      if (hintedMs !== null && hintedMs > maxRetryWaitMs) {
+        throw err;
+      }
+      const delay = hintedMs !== null ? Math.min(maxRetryWaitMs, hintedMs + 120) : baseDelayMs * 2 ** attempt;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }

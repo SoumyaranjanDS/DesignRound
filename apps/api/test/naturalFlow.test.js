@@ -3,12 +3,12 @@ import { loadProblemBank } from '../src/problems/problemBank.js';
 import { createSessionState } from '../src/engine/sessionState.js';
 import { decideNaturalAction, maybeRecordIntervalNote } from '../src/engine/naturalFlow.js';
 import { generateDetailedFeedback } from '../src/llm/feedbackGenerator.js';
-import { generateInterviewerReply } from '../src/llm/interviewer.js';
+import { extractTurnSignals } from '../src/llm/evaluator.js';
 
 const problem = loadProblemBank().getById('url-shortener');
 
-describe('natural interview flow, interval notes, and detailed feedback', () => {
-  it('progresses warmup_intro -> theory_warmup without silence or clarification jumps and strips [[OPEN_WHITEBOARD]] cleanly', async () => {
+describe('natural interview flow, structured signals, floor control, and detailed feedback', () => {
+  it('uses structured signals + deterministic Director (never silence or mid-question) to open whiteboard', async () => {
     const state = createSessionState({ sessionId: 'n1', problem, startedAt: 0 });
     expect(state.flowStage).toBe('warmup_intro');
 
@@ -22,19 +22,31 @@ describe('natural interview flow, interval notes, and detailed feedback', () => 
     expect(state.flowStage).toBe('warmup_intro');
     expect(state.workspaceOpened).toBe(false);
 
-    // Candidate introduces themselves -> interviewer starts conversational theory_warmup
+    // Candidate introduces themselves -> interviewer starts theory_warmup
     const d1 = decideNaturalAction(state, {
+      signals: {
+        answeredLastQuestion: true,
+        midThought: false,
+        askedQuestion: null,
+        activeThread: 'warmup_intro',
+      },
       candidateText: 'I build Node APIs',
       nowMs: 25000,
       problem,
     });
     expect(state.flowStage).toBe('theory_warmup');
-    expect(d1.targetItem).toBe('theory_warmup_start');
+    expect(d1.targetItem).toBe('theory_warmup_q1');
+    expect(state.openQuestion.status).toBe('open');
     expect(state.workspaceOpened).toBe(false);
 
-    // Candidate clarifies a question -> does NOT force-advance warmup count or open board
+    // Candidate asks clarification -> answers without advancing theoryTurns
     const clarify = decideNaturalAction(state, {
-      candidateText: 'Could you repeat that question?',
+      signals: {
+        answeredLastQuestion: false,
+        midThought: false,
+        askedQuestion: 'Could you repeat that?',
+      },
+      candidateText: 'Could you repeat that?',
       nowMs: 28000,
       problem,
     });
@@ -42,57 +54,91 @@ describe('natural interview flow, interval notes, and detailed feedback', () => 
     expect(state.theoryTurns).toBe(0);
     expect(state.workspaceOpened).toBe(false);
 
-    // Candidate answers Q1 & Q2 -> AI receives guidance to transition naturally with [[OPEN_WHITEBOARD]]
+    // Incomplete answer on Q1 -> stays on follow_up_open_question
+    const followUp = decideNaturalAction(state, {
+      signals: {
+        answeredLastQuestion: false,
+        midThought: false,
+        activeThread: state.openQuestion.thread,
+      },
+      candidateText: 'It helps reads.',
+      nowMs: 31000,
+      problem,
+    });
+    expect(followUp.intent).toBe('follow_up_open_question');
+    expect(state.theoryTurns).toBe(0);
+
+    // Complete answers Q1 and Q2 -> deterministic transition to design + workspaceOpened
     decideNaturalAction(state, {
+      signals: { answeredLastQuestion: true, midThought: false },
       candidateText: 'Redis caches hot keys in memory.',
-      nowMs: 32000,
+      nowMs: 34000,
       problem,
     });
     expect(state.theoryTurns).toBe(1);
     expect(state.workspaceOpened).toBe(false);
 
-    const dReady = decideNaturalAction(state, {
-      candidateText: 'Consistent hashing limits key remapping when scaling nodes.',
-      nowMs: 40000,
+    // Even if warmup timer elapsed, incomplete openQuestion must NOT open the whiteboard yet
+    const blockedByOpen = decideNaturalAction(state, {
+      signals: { answeredLastQuestion: false, midThought: false },
+      candidateText: 'Let me think...',
+      nowMs: 200_000,
+      warmupMaxMs: 180_000,
       problem,
     });
-    expect(state.theoryTurns).toBe(2);
-    expect(dReady.constraints.join(' ')).toContain('[[OPEN_WHITEBOARD]]');
+    expect(blockedByOpen.intent).toBe('follow_up_open_question');
+    expect(state.workspaceOpened).toBe(false);
 
-    // Verify interviewer streaming cleanly strips [[OPEN_WHITEBOARD]] split across chunks and invokes callback
-    let opened = false;
-    const streamedTokens = [];
-    const reply = await generateInterviewerReply({
-      directive: dReady,
-      sessionState: state,
+    const dReady = decideNaturalAction(state, {
+      signals: { answeredLastQuestion: true, midThought: false },
+      candidateText: 'Consistent hashing limits key remapping when scaling nodes.',
+      nowMs: 205_000,
       problem,
-      onToken: (tok) => streamedTokens.push(tok),
-      onOpenWorkspace: () => {
-        opened = true;
-      },
+    });
+    expect(state.flowStage).toBe('design');
+    expect(state.phase).toBe('requirements');
+    expect(state.workspaceOpened).toBe(true);
+    expect(dReady.intent).toBe('transition_phase');
+    expect(dReady.meta.openWorkspace).toBe(true);
+
+    // Verify extractTurnSignals validates JSON cleanly via mock LLM
+    const extracted = await extractTurnSignals({
+      turnRecordText: 'Speech: "I use LRU eviction so stale links expire."',
+      openQuestion: state.openQuestion,
+      flowStage: 'design',
       llmClient: {
         chat: {
           completions: {
-            create: async () => ({
-              async *[Symbol.asyncIterator]() {
-                yield { choices: [{ delta: { content: 'Let us design a URL shortener. ' } }] };
-                yield { choices: [{ delta: { content: '[[OPEN_WHITE' } }] };
-                yield { choices: [{ delta: { content: 'BOARD]]' } }] };
-              },
+            create: vi.fn().mockResolvedValue({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      answeredLastQuestion: true,
+                      midThought: false,
+                      askedQuestion: null,
+                      activeThread: 'caching',
+                    }),
+                  },
+                },
+              ],
             }),
           },
         },
       },
     });
-
-    expect(opened).toBe(true);
-    expect(reply).toBe('Let us design a URL shortener.');
-    expect(streamedTokens.join('')).not.toContain('OPEN_WHITEBOARD');
+    expect(extracted).toEqual({
+      answeredLastQuestion: true,
+      midThought: false,
+      askedQuestion: null,
+      activeThread: 'caching',
+    });
   });
 
   it('lets candidate drive during design and records interval notes', () => {
     const state = createSessionState({ sessionId: 'n2', problem, startedAt: 0 });
     state.flowStage = 'design';
+    state.phase = 'high_level';
     state.workspaceOpened = true;
     state.transcript.push(
       { role: 'candidate', text: 'I am adding an API gateway and Redis cache.', t: 1000 },
@@ -112,11 +158,13 @@ describe('natural interview flow, interval notes, and detailed feedback', () => 
     expect(state.interviewerNotes).toHaveLength(1);
 
     const followUp = decideNaturalAction(state, {
+      signals: { answeredLastQuestion: true, midThought: false, activeThread: 'caching' },
       candidateText: 'Reads hit Redis first before DynamoDB.',
       nowMs: 2500,
       problem,
     });
-    expect(followUp.targetItem).toBe('natural_followup');
+    expect(followUp.intent).toBe('ask_missing_rubric');
+    expect(followUp.targetItem).toBe('core_use_cases_traced');
   });
 
   it('generates detailed feedback report from LLM or falls back cleanly', async () => {
@@ -145,7 +193,7 @@ describe('natural interview flow, interval notes, and detailed feedback', () => 
                     overallSummary: 'Solid foundation on storage and caching.',
                     strengths: ['Clearly chose DynamoDB and Redis for read-heavy links.'],
                     areasToImprove: ['Discuss hot-key sharding and failover.'],
-                    recommendations: ['Practice failure drills and SPOF analysis.'],
+                    recommendations: ['Quantify cache hit ratio and eviction policies next round.'],
                     evidenceQuotes: [
                       { quote: 'Use Redis and DynamoDB', context: 'Storage choice' },
                     ],
@@ -158,25 +206,71 @@ describe('natural interview flow, interval notes, and detailed feedback', () => 
       },
     };
 
-    const report = await generateDetailedFeedback({
+    const llmFeedback = await generateDetailedFeedback({
       sessionState: state,
       problem,
       llmClient: mockClient,
     });
-    expect(report.overallSummary).toContain('Solid foundation');
-    expect(report.intervalNotes).toHaveLength(1);
-    expect(report.coverage.totalCovered).toBe(1);
+    expect(llmFeedback.overallSummary).toContain('Solid foundation');
+    expect(llmFeedback.intervalNotes).toHaveLength(1);
 
-    // Fallback when LLM fails
-    const failClient = {
-      chat: { completions: { create: vi.fn().mockRejectedValue(new Error('offline')) } },
-    };
-    const fallback = await generateDetailedFeedback({
+    const fallbackFeedback = await generateDetailedFeedback({
       sessionState: state,
       problem,
-      llmClient: failClient,
+      llmClient: {
+        chat: { completions: { create: vi.fn().mockRejectedValue(new Error('offline')) } },
+      },
     });
-    expect(fallback.strengths.length).toBeGreaterThan(0);
-    expect(fallback.recommendations).toHaveLength(3);
+    expect(fallbackFeedback.overallSummary).toContain('URL Shortener');
+    expect(fallbackFeedback.strengths.length).toBeGreaterThan(0);
+  });
+
+  it('always answers explicit chat messages even when interviewer talk share > 30% or user was just typing', () => {
+    const state = createSessionState({ sessionId: 'n2', problem, startedAt: 0 });
+    state.flowStage = 'design';
+    state.phase = 'requirements';
+    state.workspaceOpened = true;
+    state.lastTypingT = 9_500;
+    state.speechStats.interviewerMs = 50_000;
+    state.speechStats.candidateMs = 10_000;
+
+    const dir = decideNaturalAction(state, {
+      signals: { answeredLastQuestion: true, midThought: false },
+      candidateText: 'I plan to separate read and write paths.',
+      nowMs: 10_000,
+      problem,
+      explicitChatTurn: true,
+    });
+    expect(dir.shouldSpeak).toBe(true);
+    expect(dir.intent).not.toBe('no_reply');
+    expect(dir.intent).not.toBe('wait_floor');
+  });
+
+  it('never locks out consecutive voice turns with repeated no_reply during design', () => {
+    const state = createSessionState({ sessionId: 'n3', problem, startedAt: 0 });
+    state.flowStage = 'design';
+    state.phase = 'requirements';
+    state.workspaceOpened = true;
+    state.speechStats.interviewerMs = 50_000;
+    state.speechStats.candidateMs = 10_000;
+
+    const first = decideNaturalAction(state, {
+      signals: { answeredLastQuestion: true, midThought: false },
+      candidateText: 'I will support custom aliases and analytics.',
+      nowMs: 10_000,
+      problem,
+      explicitChatTurn: false,
+    });
+    expect(first.intent).toBe('no_reply');
+
+    const second = decideNaturalAction(state, {
+      signals: { answeredLastQuestion: true, midThought: false },
+      candidateText: 'We can also set expiration TTLs on links.',
+      nowMs: 25_000,
+      problem,
+      explicitChatTurn: false,
+    });
+    expect(second.shouldSpeak).toBe(true);
+    expect(second.intent).not.toBe('no_reply');
   });
 });

@@ -13,7 +13,6 @@ export function PreCallLobby({
   micChecked = false,
   micChecking = false,
   micLevel = 0,
-  liveTranscript = '',
   micError = '',
   headsetMode = false,
   onRunMicCheck,
@@ -95,17 +94,9 @@ export function PreCallLobby({
                 </div>
                 <p className="text-xs text-[#A1A7B3]">
                   {micChecked
-                    ? 'Say "hello"—your live words & sound bar will react right here.'
+                    ? 'Say "hello"—your voice stream is active and will stay connected when joining.'
                     : 'Click Test Microphone below so the browser grants audio input access.'}
                 </p>
-                {liveTranscript && (
-                  <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-xs text-emerald-200 font-medium">
-                    <span className="font-mono text-[10px] uppercase text-emerald-400 mr-1.5">
-                      Heard live:
-                    </span>
-                    &ldquo;{liveTranscript}&rdquo;
-                  </div>
-                )}
                 {micError && <p className="text-xs text-[#FF5A1F]">{micError}</p>}
               </div>
             </div>

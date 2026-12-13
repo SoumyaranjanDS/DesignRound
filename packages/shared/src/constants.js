@@ -3,7 +3,9 @@ export const REVISION_WINDOW_MS = 30000;
 export const SPEECH_WINDOW_MS = 3000;
 
 export const DWELL_MIN_MS = 500;
-export const DWELL_HESITATION_MS = 8000;
+export const DWELL_HESITATION_MS = 20000;
+export const DWELL_CHANGE_COOLDOWN_MS = 4000;
+export const HESITATION_PROBE_COOLDOWN_MS = 180000;
 export const DEBOUNCE_COMMIT_MS = 2000;
 export const BULK_CLEAR_THRESHOLD = 0.6;
 

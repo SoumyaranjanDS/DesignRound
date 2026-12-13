@@ -43,16 +43,64 @@ export function InterviewRoomPage() {
   const [micChecking, setMicChecking] = useState(false);
   const [micError, setMicError] = useState('');
   const [micLevel, setMicLevel] = useState(0);
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [voiceEngine, setVoiceEngine] = useState('live_speech');
   const [userSpeaking, setUserSpeaking] = useState(false);
   const [headsetMode, setHeadsetMode] = useState(false);
+  const [pttMode, setPttMode] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const retriedTtsRef = useRef(new Set());
+  const stageRef = useRef(stage);
+
+  useEffect(() => {
+    stageRef.current = stage;
+  }, [stage]);
+
+  // Safety watchdog: never allow the input bar to stay stuck disabled in 'thinking'
+  useEffect(() => {
+    if (aiStatus !== 'thinking') return undefined;
+    const id = setTimeout(() => {
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
+      setVoiceNotice((prev) => prev || 'Response timed out — ready for your next message.');
+    }, 15_000);
+    return () => clearTimeout(id);
+  }, [aiStatus]);
 
   // Live countdown ticker
   useEffect(() => {
     const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Optional Spacebar push-to-talk shortcut (only active when pttMode is toggled on)
+  useEffect(() => {
+    if (!pttMode || !micEnabled || stage === 'lobby' || stage === 'summary') return undefined;
+
+    function isTypingTarget(target) {
+      if (!target) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return true;
+      return Boolean(target.closest?.('.excalidraw-wysiwyg'));
+    }
+
+    function onKeyDown(e) {
+      if (e.code === 'Space' && !e.repeat && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        voiceRef.current?.startPushToTalk();
+      }
+    }
+
+    function onKeyUp(e) {
+      if (e.code === 'Space' && !isTypingTarget(e.target)) {
+        voiceRef.current?.stopPushToTalk();
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [pttMode, micEnabled, stage]);
 
   // Create or resume session on mount
   useEffect(() => {
@@ -137,6 +185,20 @@ export function InterviewRoomPage() {
           return prev === 'speaking' ? 'listening' : prev;
         });
       },
+      onCaptionFallback: (payload) => {
+        setAiStatus((prev) => (prev === 'speaking' ? 'listening' : prev));
+        setVoiceNotice('Voice unavailable — showing captions & retrying same voice');
+        const key = `${payload.seq ?? 0}:${payload.text || ''}`;
+        if (payload.retryable && !payload.retried && !retriedTtsRef.current.has(key)) {
+          retriedTtsRef.current.add(key);
+          setTimeout(() => {
+            socketRef.current?.emit('tts:retry', {
+              text: payload.text,
+              seq: payload.seq ?? 0,
+            });
+          }, 650);
+        }
+      },
     });
     playerRef.current = player;
 
@@ -153,36 +215,8 @@ export function InterviewRoomPage() {
         flushFn?.();
       },
       onMicLevel: (rms) => setMicLevel(rms),
-      onInterimTranscript: (text) => setLiveTranscript(text),
-      onEngineModeChange: (mode) => setVoiceEngine(mode),
-      onSpeechCommit: (text) => {
-        const cleaned = String(text || '').trim();
-        if (!cleaned) return;
-        const now = Date.now();
-        setLiveTranscript('');
-        setUserSpeaking(false);
-        setSessionView((prev) =>
-          prev
-            ? {
-                ...prev,
-                transcript: [...prev.transcript, { role: 'candidate', text: cleaned, t: now }],
-              }
-            : prev
-        );
-        setAiStatus('thinking');
-        setStreamingText('');
-        newSocket.emit('user:text', {
-          type: 'user_text',
-          text: cleaned,
-          t: now,
-          voiceEnabled: true,
-        });
-      },
       onUserSpeechStart: () => setUserSpeaking(true),
-      onUserSpeechCancel: () => {
-        setUserSpeaking(false);
-        setLiveTranscript('');
-      },
+      onUserSpeechCancel: () => setUserSpeaking(false),
       onUserSpeechEnd: () => {
         setUserSpeaking(false);
         setAiStatus('thinking');
@@ -195,6 +229,8 @@ export function InterviewRoomPage() {
     });
     voice.setTransmitEnabled(false);
     voiceRef.current = voice;
+
+    clockOffsetRef.current = performance.now() - Date.now();
 
     function syncClock() {
       const t0 = performance.now();
@@ -218,6 +254,7 @@ export function InterviewRoomPage() {
 
     newSocket.on('disconnect', () => {
       useCanvasStore.getState().setSocketConnected(false);
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
     });
 
     newSocket.on('session:state', (state) => {
@@ -228,7 +265,7 @@ export function InterviewRoomPage() {
       } else if (state.workspaceOpened) {
         voice.setTransmitEnabled(true);
         setStage('workspace');
-      } else {
+      } else if (stageRef.current === 'lobby') {
         voice.setTransmitEnabled(false);
       }
     });
@@ -284,6 +321,9 @@ export function InterviewRoomPage() {
     });
 
     newSocket.on('interviewer:audio', (payload) => {
+      if (payload?.audioBase64) {
+        setVoiceNotice('');
+      }
       player.enqueue(payload);
     });
 
@@ -291,6 +331,21 @@ export function InterviewRoomPage() {
       player.stopImmediately();
       setStreamingText('');
       setAiStatus('listening');
+    });
+
+    newSocket.on('interviewer:floor', (payload) => {
+      if (
+        payload?.status === 'no_reply' ||
+        payload?.status === 'waiting_floor' ||
+        payload?.status === 'waiting_continuation' ||
+        payload?.status === 'error'
+      ) {
+        setStreamingText('');
+        setAiStatus('listening');
+      }
+      if (payload?.phase) {
+        setSessionView((prev) => (prev ? { ...prev, phase: payload.phase } : prev));
+      }
     });
 
     newSocket.on('interviewer:done', (payload) => {
@@ -339,7 +394,11 @@ export function InterviewRoomPage() {
     });
 
     newSocket.on('error', (err) => {
-      if (err?.message) setErrorMsg(err.message);
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
+      if (err?.message) {
+        setErrorMsg(err.message);
+        setVoiceNotice(err.message);
+      }
     });
 
     return () => {
@@ -409,6 +468,12 @@ export function InterviewRoomPage() {
     voiceRef.current?.setHeadsetMode(next);
   }
 
+  function handleTogglePttMode() {
+    const next = !pttMode;
+    setPttMode(next);
+    voiceRef.current?.setPushToTalkMode(next);
+  }
+
   function handleStopSpeaking() {
     playerRef.current?.stopImmediately();
     socketRef.current?.emit('barge_in', { t: Date.now() });
@@ -418,8 +483,13 @@ export function InterviewRoomPage() {
 
   function handleSendMessage(text) {
     if (!socketRef.current || !sessionCreds) return;
+    if (!socketRef.current.connected) {
+      setVoiceNotice('Connection lost — reconnecting to DesignRound server...');
+      return;
+    }
     playerRef.current?.unlock?.();
     const now = Date.now();
+    setVoiceNotice('');
     setSessionView((prev) =>
       prev
         ? {
@@ -504,7 +574,6 @@ export function InterviewRoomPage() {
         micChecked={micChecked}
         micChecking={micChecking}
         micLevel={micLevel}
-        liveTranscript={liveTranscript}
         micError={micError}
         headsetMode={headsetMode}
         onRunMicCheck={handleRunMicCheck}
@@ -669,11 +738,14 @@ export function InterviewRoomPage() {
         micEnabled={micEnabled}
         userSpeaking={userSpeaking}
         micLevel={micLevel}
-        liveTranscript={liveTranscript}
-        voiceEngine={voiceEngine}
         headsetMode={headsetMode}
+        pttMode={pttMode}
+        voiceNotice={voiceNotice}
         onToggleMic={handleToggleMic}
         onToggleHeadset={handleToggleHeadset}
+        onTogglePttMode={handleTogglePttMode}
+        onStartPtt={() => voiceRef.current?.startPushToTalk()}
+        onStopPtt={() => voiceRef.current?.stopPushToTalk()}
         onFlushSpeech={() => voiceRef.current?.flushTurn()}
         onStopSpeaking={handleStopSpeaking}
         onTogglePause={handleTogglePause}
@@ -698,11 +770,14 @@ export function InterviewRoomPage() {
       tokenUsage={sessionView.tokenUsage}
       micEnabled={micEnabled}
       userSpeaking={userSpeaking}
-      liveTranscript={liveTranscript}
-      voiceEngine={voiceEngine}
       headsetMode={headsetMode}
+      pttMode={pttMode}
+      voiceNotice={voiceNotice}
       onToggleMic={handleToggleMic}
       onToggleHeadset={handleToggleHeadset}
+      onTogglePttMode={handleTogglePttMode}
+      onStartPtt={() => voiceRef.current?.startPushToTalk()}
+      onStopPtt={() => voiceRef.current?.stopPushToTalk()}
       onFlushSpeech={() => voiceRef.current?.flushTurn()}
       onStopSpeaking={handleStopSpeaking}
       onTogglePause={handleTogglePause}

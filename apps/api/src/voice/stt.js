@@ -1,3 +1,4 @@
+import { getEnv } from '../../config/env.js';
 import { getLLMClient } from '../../config/llm.js';
 
 const WHISPER_HALLUCINATIONS = new Set([
@@ -13,6 +14,9 @@ const WHISPER_HALLUCINATIONS = new Set([
   'uh',
   'subtitles by',
 ]);
+
+const DEFAULT_INTERVIEW_PROMPT =
+  'System design engineering interview: microservices, API gateway, load balancer, Redis cache, database sharding, queue, throughput, latency, URL shortener.';
 
 /**
  * Wraps raw 16-bit mono PCM samples into a standard 44-byte RIFF WAV container.
@@ -61,43 +65,7 @@ function normalizeTranscript(text = '') {
     .trim();
 }
 
-/**
- * Transcribes candidate audio via Groq whisper-large-v3-turbo with word-level
- * timestamps, rejecting near-silent buffers and known Whisper silence hallucinations.
- */
-export async function transcribeAudioTurn({
-  audioBuffer,
-  mimeType = 'audio/wav',
-  startT,
-  endT,
-  minWavRms = 0.0018,
-  llmClient = null,
-  model = 'whisper-large-v3-turbo',
-}) {
-  if (mimeType.includes('wav') && computeWavRms(audioBuffer) < minWavRms) {
-    return {
-      type: 'speech_final',
-      text: '',
-      words: [],
-      startT,
-      endT,
-    };
-  }
-
-  const client = llmClient || getLLMClient();
-  const ext = mimeType.includes('webm') ? 'webm' : 'wav';
-  const file = new File([audioBuffer], `turn.${ext}`, { type: mimeType });
-
-  const response = await client.audio.transcriptions.create({
-    file,
-    model,
-    language: 'en',
-    prompt:
-      'System design engineering interview: microservices, API gateway, load balancer, Redis cache, database sharding, queue, throughput, latency, URL shortener.',
-    response_format: 'verbose_json',
-    timestamp_granularities: ['word', 'segment'],
-  });
-
+function normalizeWhisperResponse(response, startT, endT) {
   const segments = Array.isArray(response?.segments) ? response.segments : [];
   if (segments.length > 0) {
     const avgNoSpeech =
@@ -137,4 +105,97 @@ export async function transcribeAudioTurn({
     startT,
     endT,
   };
+}
+
+/**
+ * Provider interface for Whisper speech-to-text (`groq` or `local` voice service).
+ * Both providers always request word-level timestamps.
+ */
+export function createSttProvider({
+  provider = null,
+  llmClient = null,
+  voiceServiceUrl = null,
+  model = null,
+  fetchFn = null,
+} = {}) {
+  const env = getEnv();
+  const resolvedProvider = (provider || env.sttProvider || 'groq').toLowerCase();
+  const resolvedVoiceUrl = voiceServiceUrl || env.voiceServiceUrl || 'http://localhost:8000';
+  const resolvedModel = model || env.sttModel || 'whisper-large-v3-turbo';
+
+  if (resolvedProvider === 'local') {
+    return {
+      name: 'local',
+      async transcribe({ audioBuffer, mimeType = 'audio/wav', prompt = DEFAULT_INTERVIEW_PROMPT }) {
+        const doFetch = fetchFn || globalThis.fetch;
+        const form = new FormData();
+        const ext = mimeType.includes('webm') ? 'webm' : 'wav';
+        form.append('file', new Blob([audioBuffer], { type: mimeType }), `turn.${ext}`);
+        form.append('prompt', prompt);
+        form.append('word_timestamps', 'true');
+
+        const res = await doFetch(`${resolvedVoiceUrl.replace(/\/$/, '')}/stt`, {
+          method: 'POST',
+          body: form,
+        });
+        if (!res.ok) {
+          throw new Error(`Local STT failed with status ${res.status}`);
+        }
+        return res.json();
+      },
+    };
+  }
+
+  return {
+    name: 'groq',
+    async transcribe({ audioBuffer, mimeType = 'audio/wav', prompt = DEFAULT_INTERVIEW_PROMPT }) {
+      const client = llmClient || getLLMClient();
+      const ext = mimeType.includes('webm') ? 'webm' : 'wav';
+      const file = new File([audioBuffer], `turn.${ext}`, { type: mimeType });
+
+      return client.audio.transcriptions.create({
+        file,
+        model: resolvedModel,
+        language: 'en',
+        prompt,
+        response_format: 'verbose_json',
+        timestamp_granularities: ['word', 'segment'],
+      });
+    },
+  };
+}
+
+/**
+ * Transcribes candidate audio via configured Whisper STT provider (Groq or local) with
+ * word-level timestamps, rejecting near-silent clips and short non-speech hallucinations.
+ */
+export async function transcribeAudioTurn({
+  audioBuffer,
+  mimeType = 'audio/wav',
+  startT,
+  endT,
+  minWavRms = 0.0018,
+  llmClient = null,
+  sttProvider = null,
+  provider = null,
+  model = null,
+}) {
+  if (mimeType.includes('wav') && computeWavRms(audioBuffer) < minWavRms) {
+    return {
+      type: 'speech_final',
+      text: '',
+      words: [],
+      startT,
+      endT,
+    };
+  }
+
+  const activeProvider = sttProvider || createSttProvider({ provider, llmClient, model });
+  const raw = await activeProvider.transcribe({
+    audioBuffer,
+    mimeType,
+    prompt: DEFAULT_INTERVIEW_PROMPT,
+  });
+
+  return normalizeWhisperResponse(raw, startT, endT);
 }

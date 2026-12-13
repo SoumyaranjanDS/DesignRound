@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createVadEndpointing, encodePcm16ToWav } from '../src/voice/vad.js';
+import { createVadEndpointing, encodePcm16ToWav, normalizeSpeechChunks } from '../src/voice/vad.js';
 
 describe('browser VAD & smart endpointing', () => {
   const quiet = new Int16Array(512);
@@ -73,5 +73,13 @@ describe('browser VAD & smart endpointing', () => {
     const flushed = vad.forceFlush(420);
     expect(flushed[0].type).toBe('speech_end');
     expect(flushed[0].wavBytes.length).toBeGreaterThan(44);
+  });
+
+  it('normalizes quiet laptop speech chunks without clipping loud audio', () => {
+    const soft = new Int16Array([300, -400, 600, -500]);
+    const boosted = normalizeSpeechChunks([soft]);
+    const peakBoosted = Math.max(...boosted[0].map((v) => Math.abs(v)));
+    expect(peakBoosted).toBeGreaterThan(2000);
+    expect(peakBoosted).toBeLessThanOrEqual(32767);
   });
 });

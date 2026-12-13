@@ -9,10 +9,14 @@ function base64ToArrayBuffer(base64) {
 }
 
 /**
- * Plays streaming interviewer WAV chunks gaplessly through Web Audio API,
- * falling back to window.speechSynthesis only if Groq Orpheus is unavailable.
+ * Plays streaming interviewer WAV chunks gaplessly through Web Audio API.
+ * Never switches to window.speechSynthesis mid-session; if audio is unavailable,
+ * surfaces caption-only fallback notifications so the UI shows text and retries the same voice.
  */
-export function createVoicePlayer({ onPlaybackChange = () => {} } = {}) {
+export function createVoicePlayer({
+  onPlaybackChange = () => {},
+  onCaptionFallback = () => {},
+} = {}) {
   let audioCtx = null;
   let playingCount = 0;
   let nextStartTime = 0;
@@ -35,13 +39,17 @@ export function createVoicePlayer({ onPlaybackChange = () => {} } = {}) {
     onPlaybackChange(active);
   }
 
-  function playWavBase64(audioBase64) {
+  function playWavBase64(audioBase64, meta = {}) {
     const myStopToken = stoppedToken;
     queue = queue
       .then(async () => {
         if (myStopToken !== stoppedToken) return;
         const ctx = ensureContext();
         if (!ctx) return;
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+        if (myStopToken !== stoppedToken) return;
 
         const decoded = await ctx.decodeAudioData(base64ToArrayBuffer(audioBase64));
         if (myStopToken !== stoppedToken) return;
@@ -57,8 +65,13 @@ export function createVoicePlayer({ onPlaybackChange = () => {} } = {}) {
         const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
         nextStartTime = startAt + decoded.duration;
 
-        source.onended = () => {
+        let settled = false;
+        const finishSource = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(safetyTimer);
           activeSources.delete(source);
+          if (myStopToken !== stoppedToken) return;
           playingCount = Math.max(0, playingCount - 1);
           if (playingCount === 0) {
             nextStartTime = 0;
@@ -66,48 +79,34 @@ export function createVoicePlayer({ onPlaybackChange = () => {} } = {}) {
           }
         };
 
+        const waitMs = Math.max(500, (nextStartTime - ctx.currentTime + 1.0) * 1000);
+        const safetyTimer = setTimeout(finishSource, waitMs);
+        source.onended = finishSource;
+
         source.start(startAt);
       })
       .catch(() => {
         playingCount = 0;
         nextStartTime = 0;
         notify(false);
+        if (meta?.text) {
+          onCaptionFallback({
+            fallback: 'captions_only',
+            retryable: true,
+            reason: 'audio_decode_error',
+            text: meta.text,
+            seq: meta.seq,
+          });
+        }
       });
-  }
-
-  function playBrowserTts(text) {
-    if (typeof window === 'undefined' || !window.speechSynthesis || !text) return;
-    const myStopToken = stoppedToken;
-    queue = queue.then(
-      () =>
-        new Promise((resolve) => {
-          if (myStopToken !== stoppedToken) {
-            resolve();
-            return;
-          }
-          const utter = new SpeechSynthesisUtterance(text);
-          utter.rate = 1.0;
-          playingCount += 1;
-          if (playingCount === 1) notify(true);
-
-          const done = () => {
-            playingCount = Math.max(0, playingCount - 1);
-            if (playingCount === 0) notify(false);
-            resolve();
-          };
-          utter.onend = done;
-          utter.onerror = done;
-          window.speechSynthesis.speak(utter);
-        })
-    );
   }
 
   function enqueue(payload) {
     if (!payload) return;
     if (payload.audioBase64) {
-      playWavBase64(payload.audioBase64);
-    } else if (payload.fallback === 'browser_tts' && payload.text) {
-      playBrowserTts(payload.text);
+      playWavBase64(payload.audioBase64, payload);
+    } else if (payload.fallback === 'captions_only' && payload.text) {
+      onCaptionFallback(payload);
     }
   }
 
@@ -122,9 +121,6 @@ export function createVoicePlayer({ onPlaybackChange = () => {} } = {}) {
       }
     }
     activeSources.clear();
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
     playingCount = 0;
     notify(false);
   }

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { getLLMClient, getModel } from '../../config/llm.js';
 import { logger } from '../../config/logger.js';
 import { callWithRetryAndTimeout, stripThinkingTags } from './qwenHelpers.js';
-import { computeDeterministicCoverage } from '../engine/rubric.js';
+import { computeRubricCoverage } from '../engine/rubric.js';
 import { formatGraphCompact } from '../engine/turnAssembler.js';
 
 export const DetailedFeedbackSchema = z.object({
@@ -22,7 +22,7 @@ export const DetailedFeedbackSchema = z.object({
 
 const FEEDBACK_SYSTEM_PROMPT = [
   'You are a senior engineering interviewer writing a thorough, constructive post-interview feedback report.',
-  'Given the transcript, periodic interviewer notes, diagram state, revisions, and deterministic rubric coverage, return JSON only matching:',
+  'Given the transcript, periodic interviewer notes, diagram state, revisions, and quote-verified rubric counts, return JSON only matching:',
   '{ "overallSummary": string, "strengths": [string], "areasToImprove": [string], "recommendations": [string], "evidenceQuotes": [{ "quote": string, "context": string }] }',
   'Rules:',
   '- Be specific, honest, and grounded ONLY in what the candidate actually said or drew.',
@@ -68,7 +68,7 @@ export async function generateDetailedFeedback({
   llmClient = null,
   model = null,
 }) {
-  const coverage = computeDeterministicCoverage(sessionState, problem);
+  const coverage = computeRubricCoverage(sessionState, problem);
   const notes = sessionState.interviewerNotes || [];
   const candidateTurns = sessionState.transcript.filter((t) => t.role === 'candidate');
 

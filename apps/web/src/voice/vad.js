@@ -39,6 +39,32 @@ export function encodePcm16ToWav(chunks, sampleRate = 16000) {
   return new Uint8Array(buffer);
 }
 
+/**
+ * Gently normalizes quiet speech utterances (capped up to 6x) so soft laptop
+ * microphones transcribe cleanly in Whisper without clipping loud audio.
+ */
+export function normalizeSpeechChunks(chunks, targetPeak = 12000, maxGain = 6) {
+  let maxAbs = 0;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i += 1) {
+      const a = Math.abs(chunk[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+  }
+  if (maxAbs === 0 || maxAbs >= targetPeak) return chunks;
+  const gain = Math.min(maxGain, targetPeak / maxAbs);
+  if (gain <= 1.1) return chunks;
+
+  return chunks.map((chunk) => {
+    const out = new Int16Array(chunk.length);
+    for (let i = 0; i < chunk.length; i += 1) {
+      const scaled = Math.round(chunk[i] * gain);
+      out[i] = Math.max(-32768, Math.min(32767, scaled));
+    }
+    return out;
+  });
+}
+
 export function uint8ToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x8000;
@@ -56,14 +82,14 @@ export function uint8ToBase64(bytes) {
  * - Echo-safe mode (`allowVoiceBargeIn = false`) gates mic while AI speaks so speaker audio never loops back.
  */
 export function createVadEndpointing({
-  silenceMs = 1050,
+  silenceMs = 1000,
   drawExtendMs = 600,
   drawWindowMs = 700,
-  speechThreshold = 0.008,
-  minSpeechMs = 180,
+  speechThreshold = 0.006,
+  minSpeechMs = 150,
   bargeInConfirmMs = 180,
   speechConfirmFrames = 2,
-  preRollFrames = 14,
+  preRollFrames = 15,
   allowVoiceBargeIn = false,
 } = {}) {
   const preRoll = [];
@@ -74,11 +100,11 @@ export function createVadEndpointing({
   let consecutiveSpeechFrames = 0;
   let bargeInStartT = null;
   let bargeInFiredForTurn = false;
-  let noiseFloor = 0.002;
+  let noiseFloor = 0.0018;
   let voiceBargeInEnabled = allowVoiceBargeIn;
 
   function getThreshold() {
-    return Math.max(speechThreshold, Math.min(0.045, noiseFloor * 2.5));
+    return Math.max(speechThreshold, Math.min(0.04, noiseFloor * 2.4));
   }
 
   function setAllowVoiceBargeIn(enabled) {
@@ -159,7 +185,7 @@ export function createVadEndpointing({
       utteranceChunks = [];
 
       if (durationMs >= minSpeechMs) {
-        const wavBytes = encodePcm16ToWav(chunks, 16000);
+        const wavBytes = encodePcm16ToWav(normalizeSpeechChunks(chunks), 16000);
         events.push({
           type: 'speech_end',
           startT: speechStartT,
@@ -174,7 +200,7 @@ export function createVadEndpointing({
     return events;
   }
 
-  function forceFlush(t = Date.now()) {
+  function forceFlush(t = Date.now(), { bypassMinMs = false } = {}) {
     if (!speaking || utteranceChunks.length === 0) {
       reset();
       return [];
@@ -183,10 +209,10 @@ export function createVadEndpointing({
     const startT = speechStartT;
     const endT = Math.max(lastVoiceT, t);
     reset();
-    if (endT - startT < minSpeechMs) {
+    if (!bypassMinMs && endT - startT < minSpeechMs) {
       return [{ type: 'speech_cancelled', t }];
     }
-    const wavBytes = encodePcm16ToWav(chunks, 16000);
+    const wavBytes = encodePcm16ToWav(normalizeSpeechChunks(chunks), 16000);
     return [{ type: 'speech_end', startT, endT, wavBytes }];
   }
 

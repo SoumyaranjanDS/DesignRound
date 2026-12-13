@@ -78,21 +78,23 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
         mimeType: 'audio/wav',
         voice: 'troy',
       }),
+      signalExtractor: async () => ({
+        answeredLastQuestion: true,
+        midThought: false,
+        askedQuestion: null,
+        activeThread: 'theory_warmup',
+      }),
       evaluator: async () => ({
         covered: [{ id: 'restated_problem', quote: 'We are designing a bit.ly URL shortener' }],
         decisions: [],
         factualErrors: [],
         askedQuestion: null,
       }),
-      interviewer: async ({ onToken, onOpenWorkspace }) => {
+      interviewer: async ({ directive, onToken }) => {
         turnCount += 1;
-        if (turnCount === 3) {
-          onOpenWorkspace?.();
-        }
-        const msg =
-          turnCount === 3
-            ? 'Great, let us design a URL shortener together on the whiteboard.'
-            : `Question ${turnCount}: tell me about databases and caching.`;
+        const msg = directive.meta?.openWorkspace
+          ? 'Great, let us design a URL shortener together on the whiteboard.'
+          : `Question ${turnCount}: tell me about databases and caching.`;
         onToken(msg);
         return msg;
       },
@@ -189,7 +191,8 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
       events.some((e) => e.type === 'interviewer:audio' && e.payload.turnId === 'greeting')
     ).toBe(true);
     expect(events.some((e) => e.type === 'workspace:open')).toBe(true);
-    expect(events.find((e) => e.type === 'phase:changed')?.payload.phase).toBe('high_level');
+    // Verify phase starts cleanly at 'requirements'
+    expect(events.find((e) => e.type === 'phase:changed')?.payload.phase).toBe('requirements');
 
     const doneEvents = events.filter((e) => e.type === 'interviewer:done').map((e) => e.payload);
     expect(doneEvents).toHaveLength(3);
@@ -204,6 +207,96 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
     expect(Array.isArray(endedPayload.detailedFeedback.areasToImprove)).toBe(true);
     expect(Array.isArray(endedPayload.detailedFeedback.recommendations)).toBe(true);
     expect(endedPayload.detailedFeedback.coverage).toBeTruthy();
+
+    client.close();
+    ioServer.close();
+    httpServer.close();
+  });
+
+  it('holds trailing-conjunction turns ("because") and merges continuation speech within 1.5s into one turn', async () => {
+    const app = createApp();
+    const httpServer = createServer(app);
+    const ioServer = new Server(httpServer);
+
+    const seenInputs = [];
+    registerInterviewHandlers(ioServer, {
+      problemBank: app.locals.problemBank,
+      sessionStore: app.locals.sessionStore,
+      silenceCheckIntervalMs: 0,
+      turnMergeWindowMs: 1500,
+      conjunctionHoldMs: 400,
+      transcriber: async ({ startT, endT }) => ({
+        type: 'speech_final',
+        text:
+          startT < 5000 ? 'I added a Redis cache because' : 'viral links overload the database.',
+        startT,
+        endT,
+        words: [],
+      }),
+      evaluator: async ({ turnRecordText }) => {
+        seenInputs.push(turnRecordText);
+        return {
+          covered: [],
+          decisions: [],
+          factualErrors: [],
+          askedQuestion: null,
+          answeredLastQuestion: true,
+          midThought: false,
+          activeThread: 'caching',
+        };
+      },
+      interviewer: async ({ onToken }) => {
+        const msg = 'Makes sense—how would you handle eviction on that cache?';
+        onToken(msg);
+        return msg;
+      },
+      synthesizer: async () => null,
+    });
+
+    await new Promise((resolve) => httpServer.listen(0, resolve));
+    const url = `http://localhost:${httpServer.address().port}`;
+    const created = await request(app)
+      .post('/api/sessions')
+      .send({ problemId: 'url-shortener', durationMin: 45 });
+
+    const client = ioClient(url, { transports: ['websocket'] });
+    const fakeWav = Buffer.from('RIFFfake').toString('base64');
+
+    const done = await new Promise((resolve) => {
+      client.on('connect', () => {
+        client.emit('session:join', {
+          sessionId: created.body.sessionId,
+          sessionToken: created.body.sessionToken,
+        });
+      });
+
+      client.on('session:state', () => {
+        // Chunk 1 ends with "because"
+        client.emit('audio:turn', {
+          audioBase64: fakeWav,
+          mimeType: 'audio/wav',
+          startT: 1000,
+          endT: 2500,
+        });
+        // Continuation chunk 2 arrives 80ms later (< 1.5s)
+        setTimeout(() => {
+          client.emit('audio:turn', {
+            audioBase64: fakeWav,
+            mimeType: 'audio/wav',
+            startT: 5100,
+            endT: 6500,
+          });
+        }, 80);
+      });
+
+      client.on('interviewer:done', resolve);
+    });
+
+    expect(seenInputs).toHaveLength(1);
+    expect(seenInputs[0]).toContain(
+      'I added a Redis cache because viral links overload the database.'
+    );
+    expect(done.text).toContain('eviction');
 
     client.close();
     ioServer.close();

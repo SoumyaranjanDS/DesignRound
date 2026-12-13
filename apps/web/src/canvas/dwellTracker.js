@@ -1,4 +1,4 @@
-import { DWELL_HESITATION_MS, DWELL_MIN_MS } from '@designround/shared';
+import { DWELL_CHANGE_COOLDOWN_MS, DWELL_HESITATION_MS, DWELL_MIN_MS } from '@designround/shared';
 
 function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
   const dx = x2 - x1;
@@ -108,7 +108,9 @@ export function createDwellTracker(options = {}) {
   const sampleIntervalMs = options.sampleIntervalMs ?? 66;
   const minDwellMs = options.minDwellMs ?? DWELL_MIN_MS;
   const hesitationMs = options.hesitationMs ?? DWELL_HESITATION_MS;
+  const activityCooldownMs = options.activityCooldownMs ?? DWELL_CHANGE_COOLDOWN_MS;
   const paddingPx = options.paddingPx ?? 8;
+  const isTextEditing = options.isTextEditing ?? (() => false);
 
   let lastSampleT = -Infinity;
   let activeTarget = undefined; // undefined before first pointer update; null = empty canvas
@@ -116,6 +118,13 @@ export function createDwellTracker(options = {}) {
   let activeX = 0;
   let activeY = 0;
   let hesitationEmittedForCurrent = false;
+  let suppressedUntilT = -Infinity;
+
+  function notifyActivity(t = Date.now()) {
+    suppressedUntilT = Math.max(suppressedUntilT, t + activityCooldownMs);
+    activeStartT = t;
+    hesitationEmittedForCurrent = false;
+  }
 
   function makeDwell(elementId, x, y, startT, endT) {
     return {
@@ -133,6 +142,15 @@ export function createDwellTracker(options = {}) {
       return { sampled: false, emitted: null, active: getActive(t) };
     }
     lastSampleT = t;
+
+    if (isTextEditing() || t < suppressedUntilT) {
+      activeTarget = hitTestElements(x, y, elements, paddingPx);
+      activeStartT = t;
+      activeX = x;
+      activeY = y;
+      hesitationEmittedForCurrent = false;
+      return { sampled: true, emitted: null, active: null, suppressed: true };
+    }
 
     const targetId = hitTestElements(x, y, elements, paddingPx);
     let emitted = null;
@@ -193,6 +211,7 @@ export function createDwellTracker(options = {}) {
 
   return {
     onPointerUpdate,
+    notifyActivity,
     flush,
     getActive,
   };

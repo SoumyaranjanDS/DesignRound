@@ -5,6 +5,7 @@ import {
   processChangeBatch,
   processCursorDwell,
   processDiagramCommit,
+  pruneAndResolvePendingProbes,
 } from '../src/canvas/classifier.js';
 
 describe('server change classifier', () => {
@@ -159,7 +160,7 @@ describe('server change classifier', () => {
     expect(snap.pendingProbes.some((p) => p.source === 'bulk_clear')).toBe(true);
   });
 
-  it('raises a hesitation probe on cursor dwell >= 8s without speech', () => {
+  it('queues hesitation probe only after >= 20s total inactivity and caps to one per several minutes', () => {
     const state = createClassifierState();
     processDiagramCommit(state, {
       type: 'diagram_commit',
@@ -173,12 +174,82 @@ describe('server change classifier', () => {
       revisions: [],
     });
 
-    const res = processCursorDwell(
+    // Under 20s -> ignored
+    const shortRes = processCursorDwell(
       state,
       { type: 'cursor_dwell', elementId: 'cache1', x: 120, y: 80, startT: 2000, endT: 10500 },
       false
     );
-    expect(res.hesitation).toBe(true);
-    expect(state.pendingProbes.some((p) => p.source === 'cursor_hesitation')).toBe(true);
+    expect(shortRes.hesitation).toBe(false);
+
+    // >= 20s dwell, but candidate spoke recently -> ignored
+    const speechRes = processCursorDwell(
+      state,
+      { type: 'cursor_dwell', elementId: 'cache1', x: 120, y: 80, startT: 25000, endT: 46000 },
+      40000
+    );
+    expect(speechRes.hesitation).toBe(false);
+
+    // >= 20s total inactivity (no speech, no recent canvas commit) -> queued once
+    const validRes = processCursorDwell(
+      state,
+      { type: 'cursor_dwell', elementId: 'cache1', x: 120, y: 80, startT: 25000, endT: 46000 },
+      10000
+    );
+    expect(validRes.hesitation).toBe(true);
+    expect(state.pendingProbes.filter((p) => p.source === 'cursor_hesitation')).toHaveLength(1);
+
+    // Second hesitation within 3 minutes -> capped
+    const cappedRes = processCursorDwell(
+      state,
+      { type: 'cursor_dwell', elementId: 'cache1', x: 120, y: 80, startT: 70000, endT: 95000 },
+      10000
+    );
+    expect(cappedRes.hesitation).toBe(false);
+    expect(state.pendingProbes.filter((p) => p.source === 'cursor_hesitation')).toHaveLength(1);
+  });
+
+  it('expires or resolves pending probes after 3m, topic shift, or out-loud explanation', () => {
+    const mockSession = {
+      phase: 'high_level',
+      pendingProbes: [
+        {
+          text: 'Old probe',
+          source: 'revision',
+          elements: ['Kafka'],
+          topic: 'streaming',
+          seenByInterviewer: false,
+          t: 1000,
+        },
+        {
+          text: 'You replaced MySQL with DynamoDB. Why?',
+          source: 'revision',
+          elements: ['MySQL', 'DynamoDB'],
+          topic: 'storage',
+          seenByInterviewer: false,
+          t: 250_000,
+        },
+        {
+          text: 'Topic moved probe',
+          source: 'cursor_hesitation',
+          elements: ['CDN'],
+          topic: 'edge',
+          seenByInterviewer: false,
+          t: 255_000,
+        },
+      ],
+    };
+
+    const resolved = pruneAndResolvePendingProbes(mockSession, {
+      candidateText: 'I switched from MySQL to DynamoDB because of write throughput.',
+      activeThread: 'storage',
+      nowMs: 260_000,
+    });
+
+    expect(resolved).toHaveLength(3);
+    expect(mockSession.pendingProbes[0].resolvedReason).toBe('expired');
+    expect(mockSession.pendingProbes[1].resolvedReason).toBe('explained_aloud');
+    expect(mockSession.pendingProbes[2].resolvedReason).toBe('topic_moved');
+    expect(mockSession.pendingProbes.every((p) => p.seenByInterviewer)).toBe(true);
   });
 });

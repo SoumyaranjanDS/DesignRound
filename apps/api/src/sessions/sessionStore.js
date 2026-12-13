@@ -35,6 +35,9 @@ export function toPublicSessionView(record, problem) {
     pausedTotalMs: sessionState.pausedTotalMs,
     workspaceOpened: sessionState.workspaceOpened,
     flowStage: sessionState.flowStage || 'warmup_intro',
+    floorState: sessionState.floorState || 'thinking_pause',
+    openQuestion: sessionState.openQuestion || null,
+    parkingLot: sessionState.parkingLot || [],
     transcript: sessionState.transcript,
     graph: sessionState.graph,
     tokenUsage: sessionState.tokenUsage,
@@ -54,6 +57,7 @@ function hydrateClassifier(snapshot) {
   classifier.archivedAttempts = snapshot.archivedAttempts || [];
   classifier.scratchDiscardedCount = snapshot.scratchDiscardedCount || 0;
   classifier.lastDiagramCommitT = snapshot.lastDiagramCommitT ?? null;
+  classifier.lastHesitationProbeT = snapshot.lastHesitationProbeT ?? null;
   return classifier;
 }
 

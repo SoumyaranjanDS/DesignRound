@@ -101,9 +101,9 @@ export function isPhaseComplete(sessionState, phase, problem) {
 }
 
 /**
- * Computes deterministic checklist coverage scores per phase (1-4 scale) and overall.
+ * Computes arithmetic checklist coverage scores (1-4 scale) from quote-verified rubric items.
  */
-export function computeDeterministicCoverage(sessionState, problem) {
+export function computeRubricCoverage(sessionState, problem) {
   const byPhase = getPhaseRubricItems(problem);
   const phaseScores = {};
   let totalItems = 0;
@@ -116,7 +116,6 @@ export function computeDeterministicCoverage(sessionState, problem) {
     totalCovered += coveredCount;
 
     const ratio = items.length > 0 ? coveredCount / items.length : 1;
-    // Map [0..1] coverage deterministically to [1..4]
     const score = Math.min(4, Math.max(1, Math.round(1 + ratio * 3)));
     phaseScores[phase] = {
       covered: coveredCount,
@@ -133,3 +132,5 @@ export function computeDeterministicCoverage(sessionState, problem) {
     phaseScores,
   };
 }
+
+export const computeDeterministicCoverage = computeRubricCoverage;

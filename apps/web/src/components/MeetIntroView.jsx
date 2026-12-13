@@ -20,11 +20,14 @@ export function MeetIntroView({
   micEnabled = false,
   userSpeaking = false,
   micLevel = 0,
-  liveTranscript = '',
-  voiceEngine = 'live_speech',
   headsetMode = false,
+  pttMode = false,
+  voiceNotice = '',
   onToggleMic,
   onToggleHeadset,
+  onTogglePttMode,
+  onStartPtt,
+  onStopPtt,
   onFlushSpeech,
   onStopSpeaking,
   onTogglePause,
@@ -122,6 +125,12 @@ export function MeetIntroView({
               </p>
             </div>
 
+            {voiceNotice && (
+              <div className="mt-4 px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[11px] font-mono text-amber-200">
+                {voiceNotice}
+              </div>
+            )}
+
             {openingWorkspace && (
               <div className="mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#FF5A1F]/20 border border-[#FF5A1F]/50 text-xs font-medium text-[#FFD23F]">
                 <span className="h-2 w-2 rounded-full bg-[#FFD23F] animate-pulse" />
@@ -140,17 +149,17 @@ export function MeetIntroView({
           >
             <span className="absolute top-4 left-4 px-2.5 py-1 rounded-md bg-black/40 border border-white/10 text-[11px] font-mono text-[#E4E3DC]">
               {micEnabled
-                ? userSpeaking || liveTranscript
-                  ? 'Speaking — live speech'
-                  : voiceEngine === 'live_speech'
-                    ? 'Mic Listening · Live STT'
-                    : 'Mic Listening · Whisper'
+                ? userSpeaking
+                  ? 'Capturing speech...'
+                  : pttMode
+                    ? 'Push-to-Talk (Whisper)'
+                    : 'Mic Listening (Whisper)'
                 : 'Mic Muted'}
             </span>
 
             <div
               className={`h-28 w-28 rounded-full border-2 flex items-center justify-center transition ${
-                userSpeaking || liveTranscript
+                userSpeaking
                   ? 'border-emerald-400 bg-emerald-500/20 scale-105'
                   : 'border-white/20 bg-white/5'
               }`}
@@ -168,12 +177,9 @@ export function MeetIntroView({
                       style={{ width: `${Math.max(4, meterPct)}%` }}
                     />
                   </div>
-                  {liveTranscript && (
-                    <div className="mt-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 px-3 py-2 text-xs text-emerald-100 leading-relaxed">
-                      <span className="font-mono text-[10px] uppercase text-emerald-400 mr-1.5">
-                        Live:
-                      </span>
-                      {liveTranscript}
+                  {pttMode && (
+                    <div className="text-[11px] text-[#A1A7B3]">
+                      Hold Spacebar (or Hold to Speak) while talking
                     </div>
                   )}
                   {!headsetMode && aiStatus === 'speaking' && (
@@ -215,12 +221,12 @@ export function MeetIntroView({
                   {m.text}
                 </div>
               ))}
-              {liveTranscript && (
+              {userSpeaking && (
                 <div className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-emerald-500/15 border border-emerald-400/40 text-[var(--dr-ink)] ml-4">
                   <div className="text-[10px] font-mono uppercase mb-1 text-emerald-500">
-                    You (speaking live)
+                    You (listening...)
                   </div>
-                  {liveTranscript}
+                  Recording audio for Whisper...
                 </div>
               )}
               {streamingText && (
@@ -274,7 +280,19 @@ export function MeetIntroView({
             {micEnabled ? (userSpeaking ? 'Speaking...' : 'Mic On') : 'Enable Mic'}
           </button>
 
-          {micEnabled && userSpeaking && (
+          {micEnabled && pttMode && (
+            <button
+              type="button"
+              onPointerDown={onStartPtt}
+              onPointerUp={onStopPtt}
+              onPointerLeave={onStopPtt}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-500 transition cursor-pointer select-none"
+            >
+              Hold to Speak
+            </button>
+          )}
+
+          {micEnabled && userSpeaking && !pttMode && (
             <button
               type="button"
               onClick={onFlushSpeech}
@@ -282,6 +300,21 @@ export function MeetIntroView({
               title="Send what you just said immediately"
             >
               Send Speech →
+            </button>
+          )}
+
+          {micEnabled && (
+            <button
+              type="button"
+              onClick={onTogglePttMode}
+              className={`px-3 py-2 rounded-xl border text-[11px] font-mono transition cursor-pointer ${
+                pttMode
+                  ? 'bg-[#FF5A1F]/15 border-[#FF5A1F]/50 text-[#FF5A1F]'
+                  : 'border-[var(--dr-border)] text-[var(--dr-muted)] hover:text-[var(--dr-ink)]'
+              }`}
+              title="Toggle optional Push-to-Talk (hands-free VAD is default)"
+            >
+              {pttMode ? 'PTT: On' : 'PTT: Off'}
             </button>
           )}
 

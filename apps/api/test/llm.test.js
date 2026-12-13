@@ -80,6 +80,7 @@ describe('Qwen helpers, evaluator golden tests, and interviewer streaming', () =
     expect(mockClient.chat.completions.create).toHaveBeenCalledTimes(2);
     expect(result).toEqual({
       covered: [],
+      partial: [],
       decisions: [],
       factualErrors: [],
       askedQuestion: null,

@@ -16,6 +16,7 @@ function base64ToArrayBuffer(base64) {
 export function createVoicePlayer({
   onPlaybackChange = () => {},
   onCaptionFallback = () => {},
+  onAudioStart = () => {},
 } = {}) {
   let audioCtx = null;
   let playingCount = 0;
@@ -84,6 +85,7 @@ export function createVoicePlayer({
         source.onended = finishSource;
 
         source.start(startAt);
+        onAudioStart({ ...meta, playedAt: Date.now() });
       })
       .catch(() => {
         playingCount = 0;

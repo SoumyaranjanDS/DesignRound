@@ -1,6 +1,7 @@
 import { pruneAndResolvePendingProbes } from '../canvas/classifier.js';
 import {
   BUDGET_OVERTIME_FACTOR,
+  BUDGET_WARNING_FACTOR,
   getNextPhase,
   getPhaseBudgetMs,
   SILENCE_NUDGE_MS,
@@ -30,6 +31,47 @@ function ensureTrackingFields(sessionState) {
   }
   if (typeof sessionState.consecutiveNoReplies !== 'number') {
     sessionState.consecutiveNoReplies = 0;
+  }
+  if (!Array.isArray(sessionState.lastQuestions)) {
+    sessionState.lastQuestions = [];
+  }
+}
+
+const QUESTION_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'and', 'or', 'to', 'of', 'in', 'on', 'for', 'with', 'how', 'what', 'why',
+  'would', 'could', 'you', 'your', 'this', 'that', 'about', 'can', 'we', 'are', 'is', 'do',
+]);
+
+export function hasHighQuestionOverlap(candidateText = '', recentQuestions = []) {
+  const toWords = (str) =>
+    String(str || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !QUESTION_STOP_WORDS.has(w));
+
+  const candWords = [...new Set(toWords(candidateText))];
+  if (candWords.length === 0) return false;
+
+  for (const prev of (recentQuestions || []).slice(-3)) {
+    const prevSet = new Set(toWords(prev));
+    if (prevSet.size === 0) continue;
+    let overlap = 0;
+    for (const w of candWords) {
+      if (prevSet.has(w)) overlap += 1;
+    }
+    const ratio = overlap / Math.min(candWords.length, prevSet.size);
+    if (ratio >= 0.65) return true;
+  }
+  return false;
+}
+
+function recordPlannedQuestion(sessionState, text) {
+  if (!text) return;
+  if (!Array.isArray(sessionState.lastQuestions)) sessionState.lastQuestions = [];
+  sessionState.lastQuestions.push(String(text));
+  if (sessionState.lastQuestions.length > 3) {
+    sessionState.lastQuestions = sessionState.lastQuestions.slice(-3);
   }
 }
 
@@ -441,6 +483,16 @@ export function decideNaturalAction(
   // 3f. Advance inner design phases (`requirements -> estimation -> api_data -> high_level -> deep_dive -> failure -> wrap_up`)
   const phaseBudgetMs = getPhaseBudgetMs(sessionState.phase, sessionState.durationMin);
   const phaseElapsedMs = Math.max(0, nowMs - sessionState.phaseStartedAt);
+  const phaseWarning = [];
+  if (
+    sessionState.phaseWarned70 &&
+    !sessionState.phaseWarned70[sessionState.phase] &&
+    phaseElapsedMs >= phaseBudgetMs * BUDGET_WARNING_FACTOR &&
+    phaseElapsedMs < phaseBudgetMs * BUDGET_OVERTIME_FACTOR
+  ) {
+    sessionState.phaseWarned70[sessionState.phase] = true;
+    phaseWarning.push('Mention briefly that time in this phase is running short.');
+  }
   const phaseComplete = isPhaseComplete(sessionState, sessionState.phase, problem);
   const phaseOverBudget = phaseElapsedMs >= phaseBudgetMs * BUDGET_OVERTIME_FACTOR;
 
@@ -457,6 +509,7 @@ export function decideNaturalAction(
         thread: nextPhase,
         nowMs,
       });
+      recordPlannedQuestion(sessionState, `Explore ${nextPhase} phase`);
 
       return {
         intent: 'transition_phase',
@@ -465,6 +518,7 @@ export function decideNaturalAction(
         floorState: floorCheck.floorState,
         meta: { reason, ...(openQuestionTransition ? { openQuestionTransition } : {}) },
         constraints: [
+          ...phaseWarning,
           reason === 'time_short'
             ? `Say briefly that we should keep moving and transition into ${nextPhase.replace('_', ' ')} with one opening question.`
             : `Smoothly acknowledge progress and move to ${nextPhase.replace('_', ' ')} with one opening question.`,
@@ -579,28 +633,98 @@ export function decideNaturalAction(
     };
   }
 
-  // 3k. Ask missing rubric item for current phase if question gap allows
-  const missingItems = getMissingItemsForPhase(sessionState, sessionState.phase, problem);
-  if (missingItems.length > 0 && (sinceLastQuestionMs >= minQuestionGapMs || !turnMadeProgress)) {
-    const target = missingItems[0];
+  // 3k. Ask missing/partial rubric item (max 2 asks per item, partial gap probing, anti-repeat guard)
+  const includeOptional = phaseElapsedMs < phaseBudgetMs * BUDGET_WARNING_FACTOR;
+  const askableItems = getMissingItemsForPhase(sessionState, sessionState.phase, problem, {
+    includeOptional,
+  });
+
+  if (askableItems.length > 0 && (sinceLastQuestionMs >= minQuestionGapMs || !turnMadeProgress)) {
+    const target =
+      askableItems.find((item) => {
+        const entry = sessionState.rubric?.[item.id];
+        const phrase = entry?.status === 'partial' && entry?.gap ? entry.gap : item.description;
+        return !hasHighQuestionOverlap(phrase, sessionState.lastQuestions);
+      }) || askableItems[0];
+
+    const entry = sessionState.rubric?.[target.id];
+    const prevAskCount = entry?.askCount || 0;
+    const nextAskCount = prevAskCount + 1;
+    const isPartial = entry?.status === 'partial' && Boolean(entry?.gap);
+    const hintLevel = nextAskCount >= 2 ? 4 : 2;
+    const useDifferentAngle =
+      nextAskCount >= 2 || hasHighQuestionOverlap(target.description, sessionState.lastQuestions);
+
+    if (entry) {
+      entry.askCount = nextAskCount;
+      if (nextAskCount >= 2) {
+        entry.needsWork = true;
+      }
+    }
+
+    const questionText = isPartial ? `Clarify gap: ${entry.gap}` : target.description;
     setOpenQuestion(sessionState, {
-      text: target.description,
+      text: questionText,
       thread: target.id,
       nowMs,
     });
+    recordPlannedQuestion(sessionState, questionText);
+
+    const constraints = [...phaseWarning];
+    if (isPartial) {
+      constraints.push(
+        `The candidate partially covered "${target.description}". Probe ONLY the specific gap: "${entry.gap}".`
+      );
+    } else if (useDifferentAngle) {
+      constraints.push(
+        `Ask about "${target.description}" from a fresh concrete angle (hint level ${hintLevel}) without repeating prior phrasing.`
+      );
+    } else {
+      constraints.push(
+        `Ask ONE natural question targeting "${target.description}" without naming rubric terms.`
+      );
+    }
+
     return {
       intent: 'ask_missing_rubric',
       shouldSpeak: true,
       targetItem: target.id,
       floorState: floorCheck.floorState,
       meta: {
-        itemDescription: target.description,
+        itemDescription: questionText,
+        askCount: nextAskCount,
+        hintLevel,
+        ...(isPartial ? { partialGap: entry.gap } : {}),
+        ...(useDifferentAngle ? { angle: 'different_angle' } : {}),
         ...(openQuestionTransition ? { openQuestionTransition } : {}),
       },
-      constraints: [
-        `Ask ONE natural question targeting "${target.description}" without naming rubric terms.`,
-      ],
+      constraints,
     };
+  }
+
+  // If all required items are exhausted (`needsWork`) or covered, advance phase cleanly
+  if (isPhaseComplete(sessionState, sessionState.phase, problem)) {
+    const nextPhase = getNextPhase(sessionState.phase);
+    if (nextPhase) {
+      sessionState.phase = nextPhase;
+      sessionState.phaseStartedAt = nowMs;
+      pruneAndResolvePendingProbes(sessionState, { nowMs });
+      setOpenQuestion(sessionState, {
+        text: `Explore ${nextPhase} phase`,
+        thread: nextPhase,
+        nowMs,
+      });
+      return {
+        intent: 'transition_phase',
+        shouldSpeak: true,
+        targetItem: nextPhase,
+        floorState: floorCheck.floorState,
+        meta: { reason: 'phase_complete' },
+        constraints: [
+          `Smoothly move into ${nextPhase.replace('_', ' ')} with one opening question.`,
+        ],
+      };
+    }
   }
 
   if (!allowNoReply || explicitChatTurn || (sessionState.consecutiveNoReplies || 0) === 0) {

@@ -104,6 +104,14 @@ export function createTtsProvider({
       voice: chosenVoice,
       async synthesize({ text, signal = null }) {
         const client = llmClient || getLLMClient();
+        const timeoutSig =
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(8000)
+            : null;
+        const combinedSignal =
+          signal && timeoutSig && typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([signal, timeoutSig])
+            : signal || timeoutSig || undefined;
         const res = await client.audio.speech.create(
           {
             model: 'canopylabs/orpheus-v1-english',
@@ -111,7 +119,7 @@ export function createTtsProvider({
             input: text.slice(0, 200),
             response_format: 'wav',
           },
-          signal ? { signal } : undefined
+          combinedSignal ? { signal: combinedSignal } : undefined
         );
         const arrayBuf = await res.arrayBuffer();
         return {
@@ -168,6 +176,62 @@ export function createTtsProvider({
 
 export function resetTtsCircuitForTests() {
   // Retained as a no-op for test compatibility; voice circuit never degrades to speechSynthesis.
+}
+
+export const ACK_PHRASES = ['Mm-hm.', 'Okay.', 'Right.'];
+const ackCache = new Map();
+
+export function resetAckCacheForTests() {
+  ackCache.clear();
+}
+
+/**
+ * Pre-renders short acknowledgement clips (`Mm-hm.`, `Okay.`, `Right.`) once per TTS engine.
+ */
+export async function prewarmAckClips({ synthesizeFn = null } = {}) {
+  const synth =
+    synthesizeFn ||
+    ((text) => synthesizeSentence({ text, maxAttempts: 1 }));
+  const env = getEnv();
+  const keyPrefix = env.ttsMock ? 'mock' : `${env.ttsProvider}:${env.localTtsEngine}`;
+
+  for (const phrase of ACK_PHRASES) {
+    const key = `${keyPrefix}:${phrase}`;
+    if (ackCache.has(key)) continue;
+    try {
+      const clip = await synth(phrase);
+      if (clip?.audioBase64) {
+        ackCache.set(key, clip);
+      }
+    } catch {
+      // ignore warmup errors cleanly
+    }
+  }
+}
+
+export async function getAckClip({ index = 0, synthesizeFn = null } = {}) {
+  const phrase = ACK_PHRASES[Math.abs(Number(index) || 0) % ACK_PHRASES.length];
+  const env = getEnv();
+  const keyPrefix = env.ttsMock ? 'mock' : `${env.ttsProvider}:${env.localTtsEngine}`;
+  const key = `${keyPrefix}:${phrase}`;
+
+  if (ackCache.has(key)) {
+    return { ...ackCache.get(key), isAck: true };
+  }
+
+  const synth =
+    synthesizeFn ||
+    ((text) => synthesizeSentence({ text, maxAttempts: 1 }));
+  try {
+    const clip = await synth(phrase);
+    if (clip?.audioBase64) {
+      ackCache.set(key, clip);
+      return { ...clip, isAck: true };
+    }
+  } catch {
+    // ignore ack synthesis failure
+  }
+  return null;
 }
 
 /**

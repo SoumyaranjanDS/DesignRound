@@ -7,7 +7,7 @@ import {
 } from '../canvas/classifier.js';
 import { decideNextAction } from './director.js';
 import { decideNaturalAction } from './naturalFlow.js';
-import { getPhaseRubricItems } from './rubric.js';
+import { getPhaseRubricItems, markRubricItemState } from './rubric.js';
 import { createSessionState } from './sessionState.js';
 import { assembleCandidateTurn } from './turnAssembler.js';
 
@@ -235,6 +235,27 @@ export async function replayNaturalDirector({
             });
 
       const evalResult = evt.evalResult || (await mockEvaluator({ evt, sessionState }));
+      const newlyCoveredItems = [];
+      for (const item of evalResult.covered || []) {
+        if (sessionState.rubric[item.id] && !sessionState.rubric[item.id].covered) {
+          markRubricItemState(sessionState, item.id, {
+            status: 'covered',
+            quote: item.quote || '',
+            t: nowT,
+          });
+          newlyCoveredItems.push(item.id);
+        }
+      }
+      for (const item of evalResult.partial || []) {
+        if (sessionState.rubric[item.id] && !sessionState.rubric[item.id].covered) {
+          markRubricItemState(sessionState, item.id, {
+            status: 'partial',
+            quote: item.quote || '',
+            gap: item.gap || '',
+            t: nowT,
+          });
+        }
+      }
 
       if (evt.type === 'user:text') {
         userSpeaking = false;
@@ -247,6 +268,7 @@ export async function replayNaturalDirector({
         signals,
         factualErrors: evalResult.factualErrors || [],
         askedQuestion: signals.askedQuestion || evalResult.askedQuestion || null,
+        newlyCoveredItems,
         candidateText: evt.text || '',
         userSpeaking,
         isInterviewerSpeaking,

@@ -78,7 +78,9 @@ export function createVoiceController({
     onBeforeSendAudio();
     onUserSpeechEnd();
     const audioBase64 = uint8ToBase64(wavBytes);
+    const turnId = `${startT}-${endT}-${Math.random().toString(36).slice(2, 8)}`;
     socket?.emit('audio:turn', {
+      turnId,
       audioBase64,
       mimeType: 'audio/wav',
       startT,

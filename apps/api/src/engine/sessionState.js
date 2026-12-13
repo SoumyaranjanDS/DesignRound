@@ -33,6 +33,8 @@ export function createSessionState({
     interviewerNotes: [],
     requirements: [],
     decisions: [],
+    statedFacts: [],
+    lastQuestions: [],
     graph: { nodes: [], edges: [], notes: [] },
     revisionHistory: [],
     rubric: buildSessionRubric(problem),
@@ -53,6 +55,7 @@ export function createSessionState({
     tokenUsage: {
       promptTokens: 0,
       completionTokens: 0,
+      reasoningTokens: 0,
       totalTokens: 0,
       cap: tokenCap,
     },

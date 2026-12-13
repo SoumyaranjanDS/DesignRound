@@ -35,8 +35,8 @@ export function getEnv() {
     sttMock:
       String(process.env.STT_MOCK || '').toLowerCase() === 'true' ||
       (process.env.STT_PROVIDER || '').toLowerCase() === 'mock',
-    sttModel: process.env.STT_MODEL || 'whisper-large-v3-turbo',
-    endpointSilenceMs: Number(process.env.ENDPOINT_SILENCE_MS || 900),
+    sttModel: process.env.STT_MODEL || 'whisper-large-v3',
+    endpointSilenceMs: Number(process.env.ENDPOINT_SILENCE_MS || 750),
     sessionTokenCap: Number(process.env.SESSION_TOKEN_CAP || 200_000),
   };
 }

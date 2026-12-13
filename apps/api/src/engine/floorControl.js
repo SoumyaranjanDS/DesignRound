@@ -8,11 +8,12 @@ export const FLOOR_STATES = Object.freeze({
 
 export const DEFAULT_DRAW_ACTIVE_MS = 2500;
 export const DEFAULT_TYPE_ACTIVE_MS = 2500;
+export const MAX_MID_THOUGHT_HOLD_MS = 8500;
 
 /**
  * Deterministically computes who currently holds the conversational floor.
  * The interviewer may ONLY initiate speech during `thinking_pause` when
- * the candidate is not flagged `midThought`.
+ * the candidate is not flagged `midThought` (capped at `maxMidThoughtHoldMs`).
  */
 export function computeFloorState(
   sessionState,
@@ -23,6 +24,7 @@ export function computeFloorState(
     signalMidThought = false,
     drawActiveMs = DEFAULT_DRAW_ACTIVE_MS,
     typeActiveMs = DEFAULT_TYPE_ACTIVE_MS,
+    maxMidThoughtHoldMs = MAX_MID_THOUGHT_HOLD_MS,
   } = {}
 ) {
   if (isInterviewerSpeaking || sessionState.floorState === FLOOR_STATES.INTERVIEWER_SPEAKING) {
@@ -34,6 +36,7 @@ export function computeFloorState(
   }
 
   if (userSpeaking) {
+    sessionState.midThoughtHeldSince = null;
     return {
       floorState: FLOOR_STATES.CANDIDATE_SPEAKING,
       canInterviewerSpeak: false,
@@ -68,11 +71,21 @@ export function computeFloorState(
   }
 
   if (signalMidThought) {
-    return {
-      floorState: FLOOR_STATES.THINKING_PAUSE,
-      canInterviewerSpeak: false,
-      reason: 'candidate_mid_thought',
-    };
+    const heldSince =
+      typeof sessionState.midThoughtHeldSince === 'number'
+        ? sessionState.midThoughtHeldSince
+        : nowMs;
+    sessionState.midThoughtHeldSince = heldSince;
+    if (nowMs - heldSince < maxMidThoughtHoldMs) {
+      return {
+        floorState: FLOOR_STATES.THINKING_PAUSE,
+        canInterviewerSpeak: false,
+        reason: 'candidate_mid_thought',
+      };
+    }
+    sessionState.midThoughtHeldSince = null;
+  } else {
+    sessionState.midThoughtHeldSince = null;
   }
 
   return {

@@ -8,7 +8,11 @@ client = TestClient(main.app)
 def test_health():
     res = client.get("/health")
     assert res.status_code == 200
-    assert res.json() == {"ok": True, "service": "voice"}
+    body = res.json()
+    assert body["ok"] is True
+    assert body["service"] == "voice"
+    assert "tts" in body and "ready" in body["tts"]
+    assert "stt" in body and "ready" in body["stt"]
 
 
 def test_local_stt_returns_word_timestamps(monkeypatch):

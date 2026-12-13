@@ -119,6 +119,8 @@ export function WhiteboardWorkspace({
           s.appendOps(evt.newOps);
           s.setGraph(evt.graph);
           s.setLastDrawT(pipeline.getLastDrawT());
+        } else if (evt.type === 'typing_activity') {
+          s.setLastDrawT(pipeline.getLastDrawT());
         } else if (evt.type === 'graph_refreshed') {
           s.setGraph(evt.graph);
         } else if (evt.type === 'diagram_commit') {

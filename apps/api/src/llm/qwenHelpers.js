@@ -1,3 +1,6 @@
+import { logger } from '../../config/logger.js';
+import { extractReasoningTokens, tokenBudgeter } from './tokenBudgeter.js';
+
 /**
  * Strips any <think>...</think> reasoning blocks (including unclosed trailing <think>)
  * from Qwen model outputs so internal reasoning never leaks to JSON parsers or UI.
@@ -112,15 +115,19 @@ export async function callWithRetryAndTimeout(
   fn,
   {
     timeoutMs = 7000,
-    maxRetries = 1,
+    maxRetries = 2,
     baseDelayMs = 400,
     maxRetryWaitMs = 3200,
     externalSignal = null,
+    model = null,
+    onRetryFallback = null,
   } = {}
 ) {
+  const cappedRetries = Math.min(2, Math.max(0, Number(maxRetries) || 0));
   let lastError = null;
+  let sentRetryFallback = false;
 
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+  for (let attempt = 0; attempt <= cappedRetries; attempt += 1) {
     if (externalSignal?.aborted) {
       const abortErr = new Error('Aborted by caller');
       abortErr.name = 'AbortError';
@@ -141,12 +148,19 @@ export async function callWithRetryAndTimeout(
       clearTimeout(timer);
       externalSignal?.removeEventListener('abort', onExternalAbort);
       lastError = err;
-      if (externalSignal?.aborted || attempt >= maxRetries || !isRetryableError(err)) {
+      if (model && err?.headers) {
+        tokenBudgeter.recordRateLimitHeaders(model, err.headers);
+      }
+      if (externalSignal?.aborted || attempt >= cappedRetries || !isRetryableError(err)) {
         throw err;
       }
       const hintedMs = parseRetryAfterMs(err);
       if (hintedMs !== null && hintedMs > maxRetryWaitMs) {
         throw err;
+      }
+      if (err?.status === 429 && typeof onRetryFallback === 'function' && !sentRetryFallback) {
+        sentRetryFallback = true;
+        onRetryFallback('Hold on a second.');
       }
       const delay = hintedMs !== null ? Math.min(maxRetryWaitMs, hintedMs + 120) : baseDelayMs * 2 ** attempt;
       await new Promise((resolve) => setTimeout(resolve, delay));
@@ -156,15 +170,37 @@ export async function callWithRetryAndTimeout(
   throw lastError;
 }
 
-export function recordTokenUsage(sessionState, usage) {
-  if (!sessionState?.tokenUsage || !usage) return;
+export function recordTokenUsage(sessionState, usage, { model = null, callType = 'llm' } = {}) {
+  if (!usage) return;
   const prompt = Number(usage.prompt_tokens || 0);
   const completion = Number(usage.completion_tokens || 0);
+  const reasoning = extractReasoningTokens(usage);
   const total = Number(usage.total_tokens || prompt + completion);
 
-  sessionState.tokenUsage.promptTokens += prompt;
-  sessionState.tokenUsage.completionTokens += completion;
-  sessionState.tokenUsage.totalTokens += total;
+  if (model) {
+    tokenBudgeter.recordUsage(model, usage);
+  }
+
+  if (sessionState?.tokenUsage) {
+    sessionState.tokenUsage.promptTokens += prompt;
+    sessionState.tokenUsage.completionTokens += completion;
+    sessionState.tokenUsage.reasoningTokens =
+      (sessionState.tokenUsage.reasoningTokens || 0) + reasoning;
+    sessionState.tokenUsage.totalTokens += total;
+  }
+
+  logger.info(
+    {
+      model: model || 'unknown',
+      callType,
+      promptTokens: prompt,
+      completionTokens: completion,
+      reasoningTokens: reasoning,
+      totalTokens: total,
+      sessionTotal: sessionState?.tokenUsage?.totalTokens ?? total,
+    },
+    'LLM token usage'
+  );
 }
 
 export function isOverTokenCap(sessionState) {

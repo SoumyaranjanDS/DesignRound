@@ -3,9 +3,11 @@ import { getEnv } from '../../config/env.js';
 import { getLLMClient, getModel } from '../../config/llm.js';
 import { logger } from '../../config/logger.js';
 import { generateMockDetailedFeedback } from './mockProvider.js';
-import { callWithRetryAndTimeout, stripThinkingTags } from './qwenHelpers.js';
+import { callWithRetryAndTimeout, recordTokenUsage, stripThinkingTags } from './qwenHelpers.js';
+import { verifyQuoteEvidence } from './evaluator.js';
 import { computeRubricCoverage } from '../engine/rubric.js';
 import { formatGraphCompact } from '../engine/turnAssembler.js';
+import { tokenBudgeter } from './tokenBudgeter.js';
 
 export const DetailedFeedbackSchema = z.object({
   overallSummary: z.string().min(1),
@@ -86,10 +88,14 @@ export async function generateDetailedFeedback({
     const parsed = DetailedFeedbackSchema.parse(
       generateMockDetailedFeedback({ sessionState, problem, coverage })
     );
+    const verifiedQuotes = (parsed.evidenceQuotes || []).filter((q) =>
+      verifyQuoteEvidence(q.quote, { sessionState })
+    );
     return {
       coverage,
       intervalNotes: notes,
       ...parsed,
+      evidenceQuotes: verifiedQuotes,
     };
   }
 
@@ -109,23 +115,31 @@ export async function generateDetailedFeedback({
       ...sessionState.transcript.slice(-24).map((m) => `${m.role}: ${m.text}`),
     ].join('\n');
 
+    const isQwen = String(resolvedModel).toLowerCase().includes('qwen');
     const response = await callWithRetryAndTimeout(
       (signal) =>
-        client.chat.completions.create(
-          {
+        tokenBudgeter.runChatCompletion({
+          client,
+          callType: 'feedback',
+          signal,
+          params: {
             model: resolvedModel,
             temperature: 0.2,
             response_format: { type: 'json_object' },
-            max_tokens: 750,
+            max_tokens: 550,
+            ...(isQwen ? { reasoning_effort: 'none' } : {}),
             messages: [
               { role: 'system', content: FEEDBACK_SYSTEM_PROMPT },
               { role: 'user', content: userPrompt },
             ],
           },
-          { signal }
-        ),
-      { timeoutMs: 8000, maxRetries: 1 }
+        }),
+      { timeoutMs: 8000, maxRetries: 1, model: resolvedModel }
     );
+
+    if (response?.usage) {
+      recordTokenUsage(sessionState, response.usage, { model: resolvedModel, callType: 'feedback' });
+    }
 
     const raw = stripThinkingTags(response?.choices?.[0]?.message?.content || '');
     const cleaned = raw
@@ -133,11 +147,15 @@ export async function generateDetailedFeedback({
       .replace(/```$/i, '')
       .trim();
     const parsed = DetailedFeedbackSchema.parse(JSON.parse(cleaned));
+    const verifiedQuotes = (parsed.evidenceQuotes || []).filter((q) =>
+      verifyQuoteEvidence(q.quote, { sessionState })
+    );
 
     return {
       coverage,
       intervalNotes: notes,
       ...parsed,
+      evidenceQuotes: verifiedQuotes,
     };
   } catch (err) {
     logger.warn(

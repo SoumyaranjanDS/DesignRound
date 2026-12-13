@@ -82,7 +82,7 @@ export function uint8ToBase64(bytes) {
  * - Echo-safe mode (`allowVoiceBargeIn = false`) gates mic while AI speaks so speaker audio never loops back.
  */
 export function createVadEndpointing({
-  silenceMs = 1000,
+  silenceMs = 750,
   drawExtendMs = 600,
   drawWindowMs = 700,
   speechThreshold = 0.006,

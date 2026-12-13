@@ -7,6 +7,57 @@ export function DebugPanel() {
   const dwells = useCanvasStore((s) => s.dwells);
   const activeDwell = useCanvasStore((s) => s.activeDwell);
   const serverState = useCanvasStore((s) => s.serverState);
+  const tokenUsage = useCanvasStore((s) => s.tokenUsage);
+  const lastTimings = useCanvasStore((s) => s.lastTimings);
+  const turnLogs = useCanvasStore((s) => s.turnLogs);
+  const sessionLog = useCanvasStore((s) => s.sessionLog);
+
+  function handleExportJson() {
+    const payload = sessionLog || {
+      exportedAt: Date.now(),
+      tokenUsage,
+      lastTimings,
+      turnLogs,
+      graph,
+      changeOps,
+      dwells,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `designround-session-debug-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const latencyBreakdown = lastTimings
+    ? {
+        sttMs:
+          lastTimings.sttDoneT && lastTimings.endOfSpeechT
+            ? Math.max(0, lastTimings.sttDoneT - lastTimings.endOfSpeechT)
+            : null,
+        signalsMs:
+          lastTimings.signalsDoneT && (lastTimings.sttDoneT || lastTimings.endOfSpeechT)
+            ? Math.max(
+                0,
+                lastTimings.signalsDoneT - (lastTimings.sttDoneT || lastTimings.endOfSpeechT)
+              )
+            : null,
+        firstTokenMs:
+          lastTimings.firstReplyTokenT && lastTimings.endOfSpeechT
+            ? Math.max(0, lastTimings.firstReplyTokenT - lastTimings.endOfSpeechT)
+            : null,
+        firstTtsMs:
+          lastTimings.firstTtsReadyT && lastTimings.endOfSpeechT
+            ? Math.max(0, lastTimings.firstTtsReadyT - lastTimings.endOfSpeechT)
+            : null,
+        firstAudioMs:
+          lastTimings.firstAudioPlayedT && lastTimings.endOfSpeechT
+            ? Math.max(0, lastTimings.firstAudioPlayedT - lastTimings.endOfSpeechT)
+            : null,
+      }
+    : null;
 
   return (
     <aside className="w-96 shrink-0 border-l border-[var(--dr-border)] bg-[var(--dr-surface)] text-[var(--dr-ink)] flex flex-col h-full overflow-hidden">
@@ -14,12 +65,58 @@ export function DebugPanel() {
         <span className="font-display text-xs font-bold uppercase tracking-[0.14em] text-[#FF5A1F]">
           Canvas Debug
         </span>
-        <span className="text-[11px] font-mono text-[var(--dr-muted)]">
-          scratch discarded: {serverState.scratchDiscardedCount ?? 0}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="px-2 py-0.5 rounded border border-[var(--dr-border)] text-[10px] font-mono hover:border-[#FF5A1F] cursor-pointer"
+          >
+            Export JSON
+          </button>
+          <span className="text-[11px] font-mono text-[var(--dr-muted)]">
+            scratch: {serverState.scratchDiscardedCount ?? 0}
+          </span>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 pb-24 space-y-5 text-xs">
+        <section className="space-y-2">
+          <div className="flex items-center justify-between text-[var(--dr-muted)] font-semibold uppercase tracking-wider text-[11px]">
+            <span>Session Token Usage</span>
+            <span className="font-mono">
+              {tokenUsage ? `${tokenUsage.totalTokens} / ${tokenUsage.cap}` : '0'}
+            </span>
+          </div>
+          <div className="rounded-lg bg-[var(--dr-canvas)] border border-[var(--dr-border)] p-3 font-mono text-[11px] grid grid-cols-2 gap-1.5">
+            <div>prompt: {tokenUsage?.promptTokens ?? 0}</div>
+            <div>completion: {tokenUsage?.completionTokens ?? 0}</div>
+            <div>reasoning: {tokenUsage?.reasoningTokens ?? 0}</div>
+            <div>total: {tokenUsage?.totalTokens ?? 0}</div>
+          </div>
+        </section>
+
+        <section className="space-y-2">
+          <div className="flex items-center justify-between text-[var(--dr-muted)] font-semibold uppercase tracking-wider text-[11px]">
+            <span>Turn Latency Breakdown</span>
+            <span className="font-mono">
+              {lastTimings ? `#${lastTimings.turnIdx}` : 'n/a'}
+            </span>
+          </div>
+          {latencyBreakdown ? (
+            <div className="rounded-lg bg-[var(--dr-canvas)] border border-[var(--dr-border)] p-3 font-mono text-[11px] grid grid-cols-2 gap-1.5">
+              <div>stt: {latencyBreakdown.sttMs ?? '-'}ms</div>
+              <div>signals: {latencyBreakdown.signalsMs ?? '-'}ms</div>
+              <div>1st token: {latencyBreakdown.firstTokenMs ?? '-'}ms</div>
+              <div>1st tts: {latencyBreakdown.firstTtsMs ?? '-'}ms</div>
+              <div className="col-span-2">
+                audio played: {latencyBreakdown.firstAudioMs ?? '-'}ms
+              </div>
+            </div>
+          ) : (
+            <div className="text-[var(--dr-muted)] italic">No turn timing recorded yet.</div>
+          )}
+        </section>
+
         <section className="space-y-2">
           <div className="flex items-center justify-between text-[var(--dr-muted)] font-semibold uppercase tracking-wider text-[11px]">
             <span>Live Graph</span>
@@ -127,6 +224,56 @@ export function DebugPanel() {
                   </div>
                 ))}
             </div>
+          )}
+        </section>
+
+        <section className="space-y-2">
+          <div className="flex items-center justify-between text-[var(--dr-muted)] font-semibold uppercase tracking-wider text-[11px]">
+            <span>Turn Inspector ({turnLogs.length})</span>
+          </div>
+          {turnLogs.length > 0 ? (
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {[...turnLogs]
+                .reverse()
+                .slice(0, 6)
+                .map((log, i) => (
+                  <div
+                    key={`${log.turnIdx}-${log.t}-${i}`}
+                    className="rounded-lg bg-[var(--dr-canvas)] border border-[var(--dr-border)] p-2.5 space-y-1 font-mono text-[10px]"
+                  >
+                    <div className="flex items-center justify-between text-[#FF5A1F] font-semibold">
+                      <span>
+                        #{log.turnIdx} · {log.action}
+                      </span>
+                      <span className="text-[var(--dr-muted)]">
+                        {log.floorState} ({log.floorReason})
+                      </span>
+                    </div>
+                    <div className="text-[var(--dr-ink)] break-words">
+                      &ldquo;{log.transcript}&rdquo;
+                    </div>
+                    <div className="text-[var(--dr-muted)]">
+                      signals: {JSON.stringify(log.signals)}
+                    </div>
+                    <div className="text-[var(--dr-muted)]">
+                      directive: {log.directive?.intent} → {log.directive?.targetItem || '-'}
+                    </div>
+                    {log.rubricChanges?.length > 0 && (
+                      <div className="text-emerald-500">
+                        rubric: {log.rubricChanges.map((r) => `${r.id}:${r.status}`).join(', ')}
+                      </div>
+                    )}
+                    <div className="text-[var(--dr-muted)]">
+                      tokens: {log.tokenUsage?.totalTokens ?? 0} · stt:{' '}
+                      {log.timings?.sttDoneT && log.timings?.endOfSpeechT
+                        ? `${log.timings.sttDoneT - log.timings.endOfSpeechT}ms`
+                        : '-'}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          ) : (
+            <div className="text-[var(--dr-muted)] italic">No turns inspected yet.</div>
           )}
         </section>
 

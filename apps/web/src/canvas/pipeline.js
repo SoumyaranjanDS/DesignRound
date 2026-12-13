@@ -88,6 +88,7 @@ export function createCanvasPipeline({
       lastTypingEmitT = t;
       socket.emit('typing:status', { t });
     }
+    onUpdate({ type: 'typing_activity', t });
   }
 
   function handleElementsChange(elements = []) {

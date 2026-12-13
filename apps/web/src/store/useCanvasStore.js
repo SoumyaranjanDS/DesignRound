@@ -20,12 +20,24 @@ export const useCanvasStore = create((set) => ({
     archivedAttempts: [],
     scratchDiscardedCount: 0,
   },
+  tokenUsage: null,
+  lastTimings: null,
+  turnLogs: [],
+  sessionLog: null,
 
   setSocketConnected: (connected) => set({ socketConnected: connected }),
   setApiHealth: (apiHealth) => set({ apiHealth }),
   toggleDebug: () => set((s) => ({ debugOpen: !s.debugOpen })),
   setLastDrawT: (lastDrawT) => set({ lastDrawT }),
   setFlushCanvasFn: (flushCanvasFn) => set({ flushCanvasFn }),
+  setTokenUsage: (tokenUsage) => set({ tokenUsage }),
+  setLastTimings: (lastTimings) => set({ lastTimings }),
+  appendTurnLog: (entry) =>
+    set((s) => ({
+      turnLogs: [...s.turnLogs, entry].slice(-50),
+    })),
+  setTurnLogs: (turnLogs) => set({ turnLogs: Array.isArray(turnLogs) ? turnLogs : [] }),
+  setSessionLog: (sessionLog) => set({ sessionLog }),
 
   setGraph: (graph) => set({ graph }),
   appendOps: (ops) =>

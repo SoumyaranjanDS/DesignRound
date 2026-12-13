@@ -65,27 +65,60 @@ function normalizeTranscript(text = '') {
     .trim();
 }
 
-function normalizeWhisperResponse(response, startT, endT) {
+export function isLikelySpeakerEcho(candidateText = '', lastInterviewerLine = '') {
+  const cWords = normalizeTranscript(candidateText).split(/\s+/).filter(Boolean);
+  const iWords = new Set(normalizeTranscript(lastInterviewerLine).split(/\s+/).filter(Boolean));
+  if (cWords.length < 2 || iWords.size < 2) return false;
+  let hits = 0;
+  for (const w of cWords) {
+    if (iWords.has(w)) hits += 1;
+  }
+  return hits / cWords.length >= 0.75;
+}
+
+function normalizeWhisperResponse(
+  response,
+  startT,
+  endT,
+  { clipRms = null, lastInterviewerLine = '' } = {}
+) {
   const segments = Array.isArray(response?.segments) ? response.segments : [];
   if (segments.length > 0) {
     const avgNoSpeech =
       segments.reduce((acc, s) => acc + Number(s.no_speech_prob || 0), 0) / segments.length;
     if (avgNoSpeech > 0.78) {
-      return { type: 'speech_final', text: '', words: [], startT, endT };
+      return { type: 'speech_final', text: '', words: [], startT, endT, droppedReason: 'no_speech' };
     }
   }
 
   const text = (response?.text || '').trim();
   const norm = normalizeTranscript(text);
   const durationMs = Math.max(0, endT - startT);
+  const isNearSilent = typeof clipRms === 'number' && clipRms < 0.008;
 
-  if (!norm || (durationMs < 1000 && WHISPER_HALLUCINATIONS.has(norm))) {
+  if (
+    !norm ||
+    (durationMs > 0 && durationMs < 200) ||
+    ((durationMs < 1500 || isNearSilent) && WHISPER_HALLUCINATIONS.has(norm))
+  ) {
     return {
       type: 'speech_final',
       text: '',
       words: [],
       startT,
       endT,
+      droppedReason: 'phantom',
+    };
+  }
+
+  if (lastInterviewerLine && isLikelySpeakerEcho(text, lastInterviewerLine)) {
+    return {
+      type: 'speech_final',
+      text: '',
+      words: [],
+      startT,
+      endT,
+      droppedReason: 'echo',
     };
   }
 
@@ -135,7 +168,7 @@ export function createSttProvider({
     provider === 'mock' || (!provider && !llmClient && !fetchFn && env.sttMock);
   const resolvedProvider = useMock ? 'mock' : (provider || env.sttProvider || 'groq').toLowerCase();
   const resolvedVoiceUrl = voiceServiceUrl || env.voiceServiceUrl || 'http://localhost:8000';
-  const resolvedModel = model || env.sttModel || 'whisper-large-v3-turbo';
+  const resolvedModel = model || env.sttModel || 'whisper-large-v3';
 
   if (resolvedProvider === 'mock') {
     return {
@@ -169,9 +202,14 @@ export function createSttProvider({
         form.append('prompt', prompt);
         form.append('word_timestamps', 'true');
 
+        const timeoutSig =
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(8000)
+            : undefined;
         const res = await doFetch(`${resolvedVoiceUrl.replace(/\/$/, '')}/stt`, {
           method: 'POST',
           body: form,
+          ...(timeoutSig ? { signal: timeoutSig } : {}),
         });
         if (!res.ok) {
           throw new Error(`Local STT failed with status ${res.status}`);
@@ -188,14 +226,28 @@ export function createSttProvider({
       const ext = mimeType.includes('webm') ? 'webm' : 'wav';
       const file = new File([audioBuffer], `turn.${ext}`, { type: mimeType });
 
-      return client.audio.transcriptions.create({
-        file,
-        model: resolvedModel,
-        language: 'en',
-        prompt,
-        response_format: 'verbose_json',
-        timestamp_granularities: ['word', 'segment'],
-      });
+      try {
+        return await client.audio.transcriptions.create({
+          file,
+          model: resolvedModel,
+          language: 'en',
+          prompt,
+          response_format: 'verbose_json',
+          timestamp_granularities: ['word', 'segment'],
+        });
+      } catch (err) {
+        if (err?.status === 403 && resolvedModel !== 'whisper-large-v3') {
+          return await client.audio.transcriptions.create({
+            file: new File([audioBuffer], `turn.${ext}`, { type: mimeType }),
+            model: 'whisper-large-v3',
+            language: 'en',
+            prompt,
+            response_format: 'verbose_json',
+            timestamp_granularities: ['word', 'segment'],
+          });
+        }
+        throw err;
+      }
     },
   };
 }
@@ -214,23 +266,51 @@ export async function transcribeAudioTurn({
   sttProvider = null,
   provider = null,
   model = null,
+  lastInterviewerLine = '',
+  timeoutMs = 8000,
 }) {
-  if (mimeType.includes('wav') && computeWavRms(audioBuffer) < minWavRms) {
+  const durationMs = Math.max(0, (endT || 0) - (startT || 0));
+  if (durationMs > 0 && durationMs < 200) {
     return {
       type: 'speech_final',
       text: '',
       words: [],
       startT,
       endT,
+      droppedReason: 'too_short',
+    };
+  }
+
+  const clipRms = mimeType.includes('wav') ? computeWavRms(audioBuffer) : null;
+  if (clipRms !== null && clipRms < minWavRms) {
+    return {
+      type: 'speech_final',
+      text: '',
+      words: [],
+      startT,
+      endT,
+      droppedReason: 'silent',
     };
   }
 
   const activeProvider = sttProvider || createSttProvider({ provider, llmClient, model });
-  const raw = await activeProvider.transcribe({
-    audioBuffer,
-    mimeType,
-    prompt: DEFAULT_INTERVIEW_PROMPT,
+  let timeoutId = null;
+  const raw = await Promise.race([
+    activeProvider.transcribe({
+      audioBuffer,
+      mimeType,
+      prompt: DEFAULT_INTERVIEW_PROMPT,
+    }),
+    new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        const err = new Error(`STT timed out after ${timeoutMs}ms`);
+        err.code = 'ETIMEDOUT';
+        reject(err);
+      }, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timeoutId) clearTimeout(timeoutId);
   });
 
-  return normalizeWhisperResponse(raw, startT, endT);
+  return normalizeWhisperResponse(raw, startT, endT, { clipRms, lastInterviewerLine });
 }

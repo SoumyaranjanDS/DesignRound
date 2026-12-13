@@ -122,6 +122,7 @@ export const SocketPayloads = {
   cursorDwell: CursorDwellSchema,
   userText: UserTextSchema,
   audioTurn: z.object({
+    turnId: z.string().min(1).max(120).optional(),
     audioBase64: z.string().min(1),
     mimeType: z.string().default('audio/wav'),
     startT: z.number(),

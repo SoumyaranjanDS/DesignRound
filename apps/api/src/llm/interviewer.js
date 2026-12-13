@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getEnv } from '../../config/env.js';
 import { getFallbackModels, getLLMClient, getModel } from '../../config/llm.js';
 import { logger } from '../../config/logger.js';
 import { formatGraphCompact } from '../engine/turnAssembler.js';
+import { generateMockInterviewerReply } from './mockProvider.js';
 import {
   callWithRetryAndTimeout,
   createThinkTagStreamFilter,
@@ -175,6 +177,15 @@ export async function generateInterviewerReply({
       'We have reached our session token limit for today. Let us wrap up here and review your progress.';
     onToken(capMsg);
     return capMsg;
+  }
+
+  if (!llmClient && getEnv().llmMock) {
+    const mockReply = generateMockInterviewerReply({ directive, sessionState, problem });
+    for (const piece of mockReply.split(/(\s+)/)) {
+      if (abortSignal?.aborted) break;
+      if (piece) onToken(piece);
+    }
+    return mockReply;
   }
 
   const client = llmClient || getLLMClient();

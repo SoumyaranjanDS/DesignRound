@@ -33,10 +33,31 @@ export function createSentenceSplitter() {
   return { push, flush };
 }
 
+function buildMockWavBase64(durationMs = 140, sampleRate = 24000) {
+  const sampleCount = Math.max(240, Math.floor((sampleRate * durationMs) / 1000));
+  const dataLen = sampleCount * 2;
+  const buf = Buffer.alloc(44 + dataLen);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataLen, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataLen, 40);
+  return buf.toString('base64');
+}
+
 /**
  * TTS provider interface supporting:
  * - `local`: services/voice `/tts` using Kokoro (default) or Piper
  * - `groq`: Groq Orpheus (`canopylabs/orpheus-v1-english`)
+ * - `mock`: zero-quota canned WAV response for offline/UI testing
  */
 export function createTtsProvider({
   provider = null,
@@ -47,17 +68,34 @@ export function createTtsProvider({
   fetchFn = null,
 } = {}) {
   const env = getEnv();
-  const resolvedProvider = (
-    provider ||
-    (llmClient ? 'groq' : env.ttsProvider) ||
-    'local'
-  ).toLowerCase();
+  const useMock =
+    provider === 'mock' ||
+    (!provider && !engine && !llmClient && !fetchFn && env.ttsMock);
+  const resolvedProvider = useMock
+    ? 'mock'
+    : (provider || (llmClient ? 'groq' : env.ttsProvider) || 'local').toLowerCase();
   const resolvedEngine = (engine || env.localTtsEngine || 'kokoro').toLowerCase();
   const resolvedVoiceUrl = (
     voiceServiceUrl ||
     env.voiceServiceUrl ||
     'http://localhost:8000'
   ).replace(/\/$/, '');
+
+  if (resolvedProvider === 'mock') {
+    const chosenVoice = voice || 'mock';
+    return {
+      name: 'mock',
+      voice: chosenVoice,
+      async synthesize() {
+        return {
+          audioBase64: buildMockWavBase64(),
+          mimeType: 'audio/wav',
+          voice: chosenVoice,
+          provider: 'mock',
+        };
+      },
+    };
+  }
 
   if (resolvedProvider === 'groq') {
     const chosenVoice = voice || env.ttsVoice || 'troy';

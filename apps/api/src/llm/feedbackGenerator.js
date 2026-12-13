@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { getEnv } from '../../config/env.js';
 import { getLLMClient, getModel } from '../../config/llm.js';
 import { logger } from '../../config/logger.js';
+import { generateMockDetailedFeedback } from './mockProvider.js';
 import { callWithRetryAndTimeout, stripThinkingTags } from './qwenHelpers.js';
 import { computeRubricCoverage } from '../engine/rubric.js';
 import { formatGraphCompact } from '../engine/turnAssembler.js';
@@ -77,6 +79,17 @@ export async function generateDetailedFeedback({
       coverage,
       intervalNotes: notes,
       ...buildFallbackFeedback(sessionState, coverage, problem),
+    };
+  }
+
+  if (!llmClient && getEnv().llmMock) {
+    const parsed = DetailedFeedbackSchema.parse(
+      generateMockDetailedFeedback({ sessionState, problem, coverage })
+    );
+    return {
+      coverage,
+      intervalNotes: notes,
+      ...parsed,
     };
   }
 

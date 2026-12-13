@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { getEnv } from '../../config/env.js';
 import { getFallbackModels, getLLMClient, getModel } from '../../config/llm.js';
 import { logger } from '../../config/logger.js';
+import { generateMockEvaluation } from './mockProvider.js';
 import {
   callWithRetryAndTimeout,
   isOverTokenCap,
@@ -152,6 +154,26 @@ export async function evaluateCandidateTurn({
     return EMPTY_EVAL;
   }
 
+  const allowedIds = new Set(phaseItems.map((i) => i.id));
+  if (!llmClient && getEnv().llmMock) {
+    const mockRaw = generateMockEvaluation({
+      turnRecordText,
+      phaseItems,
+      openQuestion,
+      flowStage,
+      activeThread,
+      sessionState,
+    });
+    const validated = EvaluatorOutputSchema.parse(mockRaw);
+    return {
+      ...validated,
+      covered: validated.covered.filter(
+        (c) =>
+          allowedIds.has(c.id) && verifyQuoteEvidence(c.quote, { turnRecordText, sessionState })
+      ),
+    };
+  }
+
   const client = llmClient || getLLMClient();
   const baseModel = model || getModel('fast');
   const fallbackModels = !llmClient ? getFallbackModels() : [];
@@ -163,7 +185,6 @@ export async function evaluateCandidateTurn({
   const candidateModels = [...new Set([activeCachedModel, ...fallbackModels])];
   let modelIdx = 0;
 
-  const allowedIds = new Set(phaseItems.map((i) => i.id));
   const userPrompt = [
     `Stage: ${flowStage}`,
     `OpenQuestion: ${openQuestion ? JSON.stringify({ text: openQuestion.text, thread: openQuestion.thread, status: openQuestion.status }) : 'none'}`,

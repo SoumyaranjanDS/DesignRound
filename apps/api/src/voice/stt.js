@@ -107,9 +107,21 @@ function normalizeWhisperResponse(response, startT, endT) {
   };
 }
 
+const MOCK_STT_SCRIPTS = [
+  'Hi, I am a backend engineer working with Node and Redis.',
+  'I use look-aside caching in Redis with TTL and singleflight locks.',
+  'Under traffic spikes I rely on connection pooling and stateless autoscaling.',
+  'What scale of users and requests per second should we support?',
+  'We need custom aliases and analytics at about one hundred thousand reads per second.',
+  'For the architecture I will place an API gateway, stateless services, Redis cache, and sharded Postgres.',
+  'We can store URL mappings in Postgres and serve hot redirects from Redis.',
+  'If Redis goes down we fall back to Postgres with circuit breaking and alerts.',
+];
+let mockSttCursor = 0;
+
 /**
- * Provider interface for Whisper speech-to-text (`groq` or `local` voice service).
- * Both providers always request word-level timestamps.
+ * Provider interface for Whisper speech-to-text (`groq`, `local`, or `mock`).
+ * Real providers always request word-level timestamps.
  */
 export function createSttProvider({
   provider = null,
@@ -119,9 +131,32 @@ export function createSttProvider({
   fetchFn = null,
 } = {}) {
   const env = getEnv();
-  const resolvedProvider = (provider || env.sttProvider || 'groq').toLowerCase();
+  const useMock =
+    provider === 'mock' || (!provider && !llmClient && !fetchFn && env.sttMock);
+  const resolvedProvider = useMock ? 'mock' : (provider || env.sttProvider || 'groq').toLowerCase();
   const resolvedVoiceUrl = voiceServiceUrl || env.voiceServiceUrl || 'http://localhost:8000';
   const resolvedModel = model || env.sttModel || 'whisper-large-v3-turbo';
+
+  if (resolvedProvider === 'mock') {
+    return {
+      name: 'mock',
+      async transcribe() {
+        const text = MOCK_STT_SCRIPTS[mockSttCursor % MOCK_STT_SCRIPTS.length];
+        mockSttCursor += 1;
+        const tokens = text.split(/\s+/).filter(Boolean);
+        const words = tokens.map((word, idx) => ({
+          word,
+          start: Number((idx * 0.25).toFixed(2)),
+          end: Number(((idx + 1) * 0.25).toFixed(2)),
+        }));
+        return {
+          text,
+          segments: [{ no_speech_prob: 0.01 }],
+          words,
+        };
+      },
+    };
+  }
 
   if (resolvedProvider === 'local') {
     return {

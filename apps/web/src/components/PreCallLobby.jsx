@@ -13,9 +13,11 @@ export function PreCallLobby({
   micChecked = false,
   micChecking = false,
   micLevel = 0,
-  liveTranscript = '',
   micError = '',
   headsetMode = false,
+  preflight = null,
+  preflightLoading = false,
+  onRefreshPreflight,
   onRunMicCheck,
   onToggleHeadset,
   onJoinWithVoice,
@@ -26,6 +28,10 @@ export function PreCallLobby({
   const cutout = isDark ? '#141923' : '#FFFFFF';
   const meterPct = Math.min(100, Math.round(micLevel * 1800));
   const soundDetected = micChecked && micLevel >= 0.008;
+  const checks = preflight?.checks || {};
+  const requiredTextOk = preflight ? Boolean(preflight.requiredTextOk) : true;
+  const requiredVoiceOk = preflight ? Boolean(preflight.requiredVoiceOk) : true;
+  const hostedSttActive = Boolean(checks.stt?.hosted);
 
   return (
     <div className="min-h-screen w-full bg-drafting-grid text-[var(--dr-ink)] flex flex-col">
@@ -95,17 +101,9 @@ export function PreCallLobby({
                 </div>
                 <p className="text-xs text-[#A1A7B3]">
                   {micChecked
-                    ? 'Say "hello"—your live words & sound bar will react right here.'
+                    ? 'Say "hello"—your voice stream is active and will stay connected when joining.'
                     : 'Click Test Microphone below so the browser grants audio input access.'}
                 </p>
-                {liveTranscript && (
-                  <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-xs text-emerald-200 font-medium">
-                    <span className="font-mono text-[10px] uppercase text-emerald-400 mr-1.5">
-                      Heard live:
-                    </span>
-                    &ldquo;{liveTranscript}&rdquo;
-                  </div>
-                )}
                 {micError && <p className="text-xs text-[#FF5A1F]">{micError}</p>}
               </div>
             </div>
@@ -157,20 +155,78 @@ export function PreCallLobby({
                 open the DesignRound studio whiteboard so you can design at your own pace.
               </p>
 
+              {/* System Preflight Checklist (Step 5.1) */}
+              <div className="rounded-xl border border-[var(--dr-border)] bg-[var(--dr-canvas)] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--dr-muted)]">
+                    System Preflight
+                  </span>
+                  {onRefreshPreflight && (
+                    <button
+                      type="button"
+                      onClick={onRefreshPreflight}
+                      disabled={preflightLoading}
+                      className="font-mono text-[10px] text-[#FF5A1F] hover:underline cursor-pointer"
+                    >
+                      {preflightLoading ? 'Checking...' : 'Re-check'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  {[
+                    ['API', checks.api?.ok ?? Boolean(preflight), checks.api?.detail || 'Offline'],
+                    ['LLM Model', checks.llm?.ok, checks.llm?.detail || 'Unchecked'],
+                    ['Redis', checks.redis?.ok, checks.redis?.detail || 'Memory dev'],
+                    ['Mongo', checks.mongo?.ok, checks.mongo?.detail || 'Offline'],
+                    ['Voice Svc', checks.voiceService?.ok, checks.voiceService?.detail || 'Offline'],
+                    ['STT', checks.stt?.ok, checks.stt?.detail || 'Unchecked'],
+                    ['TTS Engine', checks.tts?.ok, checks.tts?.detail || 'Unchecked'],
+                    ['Mic Input', micChecked, micChecked ? 'Permission granted' : 'Click Test Mic'],
+                  ].map(([label, pass, detail]) => (
+                    <div
+                      key={label}
+                      title={detail}
+                      className="flex items-center justify-between px-2 py-1 rounded bg-[var(--dr-surface)] border border-[var(--dr-border)]"
+                    >
+                      <span className="font-mono text-[10px] text-[var(--dr-muted)]">{label}</span>
+                      <span
+                        className={`font-mono text-[10px] font-semibold ${
+                          pass ? 'text-emerald-500' : 'text-[#FF5A1F]'
+                        }`}
+                      >
+                        {preflightLoading && label !== 'Mic Input' ? '…' : pass ? 'PASS' : 'FAIL'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {hostedSttActive && (
+                  <p className="text-[10px] font-mono text-[var(--dr-muted)] pt-1 border-t border-[var(--dr-border)]">
+                    Privacy notice: Voice audio clips are sent to hosted Groq Whisper for speech transcription.
+                  </p>
+                )}
+              </div>
+
               <div className="space-y-2.5 pt-1">
                 <button
                   type="button"
-                  disabled={!micChecked}
+                  disabled={!micChecked || !requiredVoiceOk}
                   onClick={onJoinWithVoice}
                   className="w-full py-3.5 rounded-xl bg-[#FF5A1F] text-white font-display font-bold text-xs tracking-wide hover:bg-[#e84b12] disabled:opacity-40 disabled:cursor-not-allowed transition shadow-lg shadow-[#FF5A1F]/20 cursor-pointer"
                 >
-                  {micChecked ? 'Join Call with Mic →' : 'Test Mic First to Join'}
+                  {!requiredVoiceOk
+                    ? 'Voice Preflight Failed (Use Text Mode)'
+                    : micChecked
+                      ? 'Join Call with Mic →'
+                      : 'Test Mic First to Join'}
                 </button>
 
                 <button
                   type="button"
+                  disabled={!requiredTextOk}
                   onClick={onJoinTextOnly}
-                  className="w-full py-2.5 rounded-xl border border-[var(--dr-border)] text-[var(--dr-muted)] hover:text-[var(--dr-ink)] text-xs font-medium transition cursor-pointer"
+                  className="w-full py-2.5 rounded-xl border border-[var(--dr-border)] text-[var(--dr-muted)] hover:text-[var(--dr-ink)] disabled:opacity-40 text-xs font-medium transition cursor-pointer"
                 >
                   Join without mic (text mode)
                 </button>

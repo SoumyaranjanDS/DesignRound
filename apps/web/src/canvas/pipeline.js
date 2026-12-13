@@ -3,6 +3,15 @@ import { createChangeTracker } from './changeTracker.js';
 import { createDwellTracker } from './dwellTracker.js';
 import { createSyncedClock } from './clock.js';
 
+function isExcalidrawTextEditing() {
+  if (typeof document === 'undefined') return false;
+  if (document.querySelector('.excalidraw-wysiwyg')) return true;
+  const el = document.activeElement;
+  if (!el) return false;
+  if (el.closest?.('.excalidraw-wysiwyg')) return true;
+  return el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || Boolean(el.isContentEditable);
+}
+
 /**
  * Coordinates Excalidraw onChange & onPointerUpdate with debounced commits,
  * ChangeOp batching, CursorDwell tracking, and Socket.IO transport.
@@ -14,7 +23,7 @@ export function createCanvasPipeline({
 } = {}) {
   const clock = createSyncedClock();
   const changeTracker = createChangeTracker();
-  const dwellTracker = createDwellTracker();
+  const dwellTracker = createDwellTracker({ isTextEditing: isExcalidrawTextEditing });
 
   let pendingOpsBatch = [];
   let debounceTimer = null;
@@ -22,6 +31,7 @@ export function createCanvasPipeline({
   let lastCommit = null;
   let currentElements = [];
   let lastDrawT = null;
+  let lastTypingEmitT = 0;
 
   if (socket) {
     detachClock = clock.attachSocket(socket);
@@ -70,11 +80,24 @@ export function createCanvasPipeline({
     }, debounceMs);
   }
 
+  function notifyTyping() {
+    const t = clock.now();
+    lastDrawT = t;
+    dwellTracker.notifyActivity(t);
+    if (socket?.connected && t - lastTypingEmitT >= 400) {
+      lastTypingEmitT = t;
+      socket.emit('typing:status', { t });
+    }
+    onUpdate({ type: 'typing_activity', t });
+  }
+
   function handleElementsChange(elements = []) {
     currentElements = elements;
     const t = clock.now();
     const { newOps, graph, skipped } = changeTracker.processElements(elements, t, false);
     if (skipped) return;
+
+    dwellTracker.notifyActivity(t);
 
     if (newOps.length > 0) {
       lastDrawT = t;
@@ -145,6 +168,7 @@ export function createCanvasPipeline({
   return {
     handleElementsChange,
     handlePointerUpdate,
+    notifyTyping,
     flushNow,
     destroy,
     getClockNow: () => clock.now(),

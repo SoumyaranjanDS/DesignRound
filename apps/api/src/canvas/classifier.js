@@ -1,4 +1,9 @@
-import { SCRATCH_MS, REVISION_WINDOW_MS } from '@designround/shared';
+import {
+  DWELL_HESITATION_MS,
+  HESITATION_PROBE_COOLDOWN_MS,
+  REVISION_WINDOW_MS,
+  SCRATCH_MS,
+} from '@designround/shared';
 
 function getLabelOrId(item) {
   const label = (item.label || '').trim();
@@ -25,19 +30,87 @@ export function createClassifierState(options = {}) {
     replacementPairs: new Map(), // "A->B" -> count for back-and-forth detection
     scratchDiscardedCount: 0,
     lastDiagramCommitT: null,
+    lastHesitationProbeT: null,
   };
 }
 
-function addPendingProbe(state, text, source, t) {
+function addPendingProbe(state, text, source, t, { elements = [], topic = null } = {}) {
   const alreadyExists = state.pendingProbes.some((p) => p.text === text && p.source === source);
   if (!alreadyExists) {
     state.pendingProbes.push({
       text,
       source,
+      elements: elements.filter(Boolean),
+      topic,
       seenByInterviewer: false,
       t,
     });
   }
+}
+
+function normProbeToken(str = '') {
+  return String(str)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const EXPLANATION_CUES =
+  /\b(because|since|so that|for fast|faster|scale|latency|throughput|read|write|tradeoff|trade-off|evict|shard|replica|instead|switched|replaced|handles)\b/i;
+
+/**
+ * Expires or resolves pending probes when:
+ * 1) older than ~3 minutes (`maxAgeMs = 180_000`)
+ * 2) topic/phase moved away from where the probe originated
+ * 3) candidate already explained the referenced components out loud in recent speech
+ */
+export function pruneAndResolvePendingProbes(
+  sessionState,
+  { candidateText = '', activeThread = null, nowMs = Date.now(), maxAgeMs = 180_000 } = {}
+) {
+  const probes = sessionState?.pendingProbes;
+  if (!Array.isArray(probes) || probes.length === 0) return [];
+
+  const normSpeech = normProbeToken(candidateText);
+  const resolved = [];
+
+  for (const probe of probes) {
+    if (probe.seenByInterviewer) continue;
+
+    if (typeof probe.t === 'number' && nowMs - probe.t > maxAgeMs) {
+      probe.seenByInterviewer = true;
+      probe.resolvedReason = 'expired';
+      resolved.push(probe);
+      continue;
+    }
+
+    if (
+      (probe.topic && activeThread && probe.topic !== activeThread) ||
+      (probe.phase && sessionState.phase && probe.phase !== sessionState.phase)
+    ) {
+      probe.seenByInterviewer = true;
+      probe.resolvedReason = 'topic_moved';
+      resolved.push(probe);
+      continue;
+    }
+
+    if (normSpeech && Array.isArray(probe.elements) && probe.elements.length > 0) {
+      const normalizedEls = probe.elements.map((e) => normProbeToken(e)).filter(Boolean);
+      const allMentioned =
+        normalizedEls.length > 0 && normalizedEls.every((el) => normSpeech.includes(el));
+      const oneMentionedWithReason =
+        normalizedEls.some((el) => normSpeech.includes(el)) && EXPLANATION_CUES.test(candidateText);
+
+      if (allMentioned || oneMentionedWithReason) {
+        probe.seenByInterviewer = true;
+        probe.resolvedReason = 'explained_aloud';
+        resolved.push(probe);
+      }
+    }
+  }
+
+  return resolved;
 }
 
 function expireOldRemovals(state, nowT) {
@@ -108,11 +181,15 @@ export function processChangeBatch(state, ops = []) {
 
         if (state.replacementPairs.get(reverseKey) > 0) {
           const probeText = `You switched back and forth between ${withName} and ${replacedName}. What trade-off are you weighing?`;
-          addPendingProbe(state, probeText, 'hesitation', op.t);
+          addPendingProbe(state, probeText, 'hesitation', op.t, {
+            elements: [replacedName, withName],
+          });
           events.push({ kind: 'hesitation', text: probeText });
         } else {
           const probeText = `Earlier you replaced ${replacedName} with ${withName}. What drove that change?`;
-          addPendingProbe(state, probeText, 'revision', op.t);
+          addPendingProbe(state, probeText, 'revision', op.t, {
+            elements: [replacedName, withName],
+          });
         }
       }
     } else if (op.op === 'update') {
@@ -188,11 +265,48 @@ export function processDiagramCommit(state, commit) {
 }
 
 /**
- * Evaluates a CursorDwell segment for hesitation signals (>= 8 s dwell without speech).
+ * Evaluates a CursorDwell segment for hesitation signals:
+ * - Only queues a probe after >= 20s (`DWELL_HESITATION_MS`) of total inactivity
+ *   (no active speech, recent speech, or recent canvas activity).
+ * - Never interrupts directly (only pushes into `pendingProbes`).
+ * - Capped at once per `HESITATION_PROBE_COOLDOWN_MS` (several minutes).
  */
-export function processCursorDwell(state, dwell, hasRecentSpeech = false) {
+export function processCursorDwell(
+  state,
+  dwell,
+  lastSpeechTOrBool = false,
+  {
+    hesitationMs = DWELL_HESITATION_MS,
+    speechCooldownMs = DWELL_HESITATION_MS,
+    probeCooldownMs = HESITATION_PROBE_COOLDOWN_MS,
+    lastActivityT = null,
+    userSpeaking = false,
+  } = {}
+) {
   const durationMs = dwell.endT - dwell.startT;
-  if (durationMs >= 8000 && !hasRecentSpeech) {
+  const recentSpeech =
+    lastSpeechTOrBool === true ||
+    (typeof lastSpeechTOrBool === 'number' &&
+      dwell.endT - lastSpeechTOrBool >= 0 &&
+      dwell.endT - lastSpeechTOrBool < speechCooldownMs);
+
+  const effectiveCanvasActivityT = lastActivityT ?? state.lastDiagramCommitT;
+  const recentCanvasActivity =
+    typeof effectiveCanvasActivityT === 'number' &&
+    dwell.endT - effectiveCanvasActivityT >= 0 &&
+    dwell.endT - effectiveCanvasActivityT < hesitationMs;
+
+  const probeOnCooldown =
+    typeof state.lastHesitationProbeT === 'number' &&
+    dwell.endT - state.lastHesitationProbeT < probeCooldownMs;
+
+  if (
+    durationMs >= hesitationMs &&
+    !userSpeaking &&
+    !recentSpeech &&
+    !recentCanvasActivity &&
+    !probeOnCooldown
+  ) {
     const targetNode = dwell.elementId
       ? state.graph.nodes.find((n) => n.id === dwell.elementId)
       : null;
@@ -201,8 +315,10 @@ export function processCursorDwell(state, dwell, hasRecentSpeech = false) {
       state,
       `You paused over ${targetName} for a bit. What trade-off or question is on your mind there?`,
       'cursor_hesitation',
-      dwell.endT
+      dwell.endT,
+      { elements: targetNode?.label ? [targetNode.label] : [] }
     );
+    state.lastHesitationProbeT = dwell.endT;
     return { hesitation: true, durationMs };
   }
   return { hesitation: false, durationMs };
@@ -224,5 +340,6 @@ export function getClassifierSnapshot(state, nowT = null) {
     archivedAttempts: state.archivedAttempts,
     scratchDiscardedCount: state.scratchDiscardedCount,
     lastDiagramCommitT: state.lastDiagramCommitT,
+    lastHesitationProbeT: state.lastHesitationProbeT,
   };
 }

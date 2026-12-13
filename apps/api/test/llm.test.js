@@ -80,10 +80,47 @@ describe('Qwen helpers, evaluator golden tests, and interviewer streaming', () =
     expect(mockClient.chat.completions.create).toHaveBeenCalledTimes(2);
     expect(result).toEqual({
       covered: [],
+      partial: [],
       decisions: [],
       factualErrors: [],
       askedQuestion: null,
+      answeredLastQuestion: true,
+      midThought: false,
+      activeThread: null,
     });
+
+    // Rejects hallucinated quote not grounded in candidate transcript or diagram
+    const hallucinatedClient = {
+      chat: {
+        completions: {
+          create: vi.fn().mockResolvedValue({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    covered: [
+                      {
+                        id: 'restated_problem',
+                        quote: 'Multi-region Kafka consumer group rebalancing strategy',
+                      },
+                    ],
+                    decisions: [],
+                    factualErrors: [],
+                    askedQuestion: null,
+                  }),
+                },
+              },
+            ],
+          }),
+        },
+      },
+    };
+    const verified = await evaluateCandidateTurn({
+      turnRecordText: 'Speech: "I am scaling a URL shortener."',
+      phaseItems: [{ id: 'restated_problem', description: 'Restated problem' }],
+      llmClient: hallucinatedClient,
+    });
+    expect(verified.covered).toEqual([]);
   });
 
   it('evaluator retries on 429 rate limit and succeeds', async () => {
@@ -175,5 +212,31 @@ describe('Qwen helpers, evaluator golden tests, and interviewer streaming', () =
       llmClient: mockClient,
     });
     expect(capReply).toContain('token limit');
+  });
+
+  it('interviewer returns contextual fallback quickly when 429 retry-after exceeds max wait window', async () => {
+    const err429 = new Error('429 Rate limit reached. Please try again in 14.5s.');
+    err429.status = 429;
+    const mockClient = {
+      chat: {
+        completions: {
+          create: vi.fn().mockRejectedValue(err429),
+        },
+      },
+    };
+    const fallbacks = [];
+    const sessionState = createSessionState({ sessionId: 's3', problem });
+    const t0 = Date.now();
+    const reply = await generateInterviewerReply({
+      directive: { intent: 'answer_question', targetItem: 'scale', constraints: [] },
+      sessionState,
+      problem,
+      onFallback: (txt) => fallbacks.push(txt),
+      llmClient: mockClient,
+    });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(mockClient.chat.completions.create).toHaveBeenCalledTimes(1);
+    expect(reply.length).toBeGreaterThan(10);
+    expect(fallbacks).toEqual([reply]);
   });
 });

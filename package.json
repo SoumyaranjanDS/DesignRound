@@ -13,6 +13,7 @@
     "dev:api": "npm --workspace=apps/api run dev",
     "dev:voice": "python -m uvicorn main:app --app-dir services/voice --port 8000 --reload",
     "build": "npm --workspace=apps/web run build",
+    "doctor": "node scripts/doctor.mjs",
     "lint": "npm run lint --workspaces --if-present",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

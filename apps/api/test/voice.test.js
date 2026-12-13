@@ -6,9 +6,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { alignDeixis } from '../src/engine/deixis.js';
 import { registerInterviewHandlers } from '../src/socket/interviewHandlers.js';
-import { pcmToWavBuffer, transcribeAudioTurn } from '../src/voice/stt.js';
+import { createSttProvider, pcmToWavBuffer, transcribeAudioTurn } from '../src/voice/stt.js';
 import {
   createSentenceSplitter,
+  createTtsProvider,
   resetTtsCircuitForTests,
   synthesizeSentence,
 } from '../src/voice/tts.js';
@@ -96,6 +97,36 @@ describe('M4 voice STT/TTS/barge-in & M5 deixis alignment', () => {
     expect(res.type).toBe('speech_final');
     expect(res.words[0]).toEqual({ w: 'this', start: 50_100, end: 50_300 });
     expect(res.words[2]).toEqual({ w: 'writes', start: 50_900, end: 51_300 });
+    expect(mockClient.audio.transcriptions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ timestamp_granularities: ['word', 'segment'] })
+    );
+
+    // Local Whisper STT provider behind createSttProvider interface
+    const localFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        text: 'local cache layer',
+        segments: [{ no_speech_prob: 0.02 }],
+        words: [
+          { word: 'local', start: 0.1, end: 0.4 },
+          { word: 'cache', start: 0.5, end: 0.9 },
+        ],
+      }),
+    });
+    const localProvider = createSttProvider({
+      provider: 'local',
+      voiceServiceUrl: 'http://localhost:8000',
+      fetchFn: localFetch,
+    });
+    const localRes = await transcribeAudioTurn({
+      audioBuffer: speechWav,
+      startT: 10_000,
+      endT: 12_000,
+      sttProvider: localProvider,
+    });
+    expect(localFetch).toHaveBeenCalledTimes(1);
+    expect(localRes.text).toBe('local cache layer');
+    expect(localRes.words[0]).toEqual({ w: 'local', start: 10_100, end: 10_400 });
 
     // Short hallucination ("Thank you.") filtered out
     const halluClient = {
@@ -116,7 +147,7 @@ describe('M4 voice STT/TTS/barge-in & M5 deixis alignment', () => {
     expect(halluRes.text).toBe('');
   });
 
-  it('sentence splitter emits complete sentences immediately and TTS falls back gracefully on 400 terms', async () => {
+  it('sentence splitter emits complete sentences immediately and TTS shows captions without switching to browser TTS', async () => {
     const splitter = createSentenceSplitter();
     expect(splitter.push('Okay, got ')).toEqual([]);
     expect(splitter.push('it. What scale ')).toEqual(['Okay, got it.']);
@@ -133,8 +164,35 @@ describe('M4 voice STT/TTS/barge-in & M5 deixis alignment', () => {
       },
     };
 
-    const out = await synthesizeSentence({ text: 'Okay, got it.', llmClient: mockClient });
-    expect(out).toMatchObject({ fallback: 'browser_tts', text: 'Okay, got it.' });
+    const out = await synthesizeSentence({
+      text: 'Okay, got it.',
+      llmClient: mockClient,
+      retryDelayMs: 5,
+    });
+    expect(out).toMatchObject({
+      fallback: 'captions_only',
+      retryable: true,
+      text: 'Okay, got it.',
+    });
+
+    // Local Kokoro / Piper provider interface
+    const kokoroFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => new Uint8Array([82, 73, 70, 70]).buffer,
+    });
+    const localProvider = createTtsProvider({
+      provider: 'local',
+      engine: 'kokoro',
+      voiceServiceUrl: 'http://localhost:8000',
+      fetchFn: kokoroFetch,
+    });
+    const localOut = await synthesizeSentence({
+      text: 'How do you handle hot keys?',
+      ttsProvider: localProvider,
+    });
+    expect(kokoroFetch).toHaveBeenCalledTimes(1);
+    expect(localOut.provider).toBe('local:kokoro');
+    expect(localOut.audioBase64).toBe(Buffer.from([82, 73, 70, 70]).toString('base64'));
     resetTtsCircuitForTests();
   });
 
@@ -157,6 +215,12 @@ describe('M4 voice STT/TTS/barge-in & M5 deixis alignment', () => {
           { w: 'handles', start: startT + 400, end: startT + 700 },
           { w: 'writes', start: startT + 800, end: startT + 1100 },
         ],
+      }),
+      signalExtractor: async () => ({
+        answeredLastQuestion: true,
+        midThought: false,
+        askedQuestion: null,
+        activeThread: 'architecture',
       }),
       evaluator: async () => ({
         covered: [{ id: 'restated_problem', quote: 'this handles writes' }],

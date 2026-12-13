@@ -35,12 +35,32 @@ export function toPublicSessionView(record, problem) {
     pausedTotalMs: sessionState.pausedTotalMs,
     workspaceOpened: sessionState.workspaceOpened,
     flowStage: sessionState.flowStage || 'warmup_intro',
+    floorState: sessionState.floorState || 'thinking_pause',
+    openQuestion: sessionState.openQuestion || null,
+    parkingLot: sessionState.parkingLot || [],
     transcript: sessionState.transcript,
     graph: sessionState.graph,
     tokenUsage: sessionState.tokenUsage,
     ended: Boolean(ended),
     coverageSummary: coverageSummary || null,
     detailedFeedback: record.detailedFeedback || null,
+    sessionLog: record.sessionLog || null,
+  };
+}
+
+export function buildSessionLog(record) {
+  const s = record?.sessionState || {};
+  return {
+    sessionId: s.sessionId,
+    problemId: s.problemId || record?.problemId,
+    startedAt: s.startedAt,
+    endedAt: record?.endedAt || Date.now(),
+    durationMin: s.durationMin || 45,
+    events: s.eventLog || [],
+    transcript: s.transcript || [],
+    timings: s.turnTimings || [],
+    tokenUsage: s.tokenUsage || null,
+    turnLogs: s.turnLogs || [],
   };
 }
 
@@ -54,22 +74,32 @@ function hydrateClassifier(snapshot) {
   classifier.archivedAttempts = snapshot.archivedAttempts || [];
   classifier.scratchDiscardedCount = snapshot.scratchDiscardedCount || 0;
   classifier.lastDiagramCommitT = snapshot.lastDiagramCommitT ?? null;
+  classifier.lastHesitationProbeT = snapshot.lastHesitationProbeT ?? null;
   return classifier;
 }
 
 /**
- * Manages active sessions with unguessable IDs + tokens, Redis persistence (when connected),
- * and automatic in-memory fallback for tests or offline Redis.
+ * Manages active sessions with unguessable IDs + tokens, Redis persistence with 4h TTL,
+ * and a development-only in-memory Map fallback when Redis is disconnected.
  */
 export function createSessionStore({ problemBank, feedbackLlmClient = null } = {}) {
   const memory = new Map();
+  let warnedDevFallback = false;
 
   async function persist(sessionId) {
     const record = memory.get(sessionId);
     if (!record) return;
 
     const redis = getRedisClient();
-    if (!redis || redis.status !== 'ready') return;
+    if (!redis || redis.status !== 'ready') {
+      if (!warnedDevFallback && process.env.NODE_ENV === 'production') {
+        warnedDevFallback = true;
+        logger.warn(
+          'Redis is not ready; in-memory session store fallback is for development only'
+        );
+      }
+      return;
+    }
 
     try {
       const payload = JSON.stringify({
@@ -80,6 +110,7 @@ export function createSessionStore({ problemBank, feedbackLlmClient = null } = {
         ended: record.ended,
         coverageSummary: record.coverageSummary || null,
         detailedFeedback: record.detailedFeedback || null,
+        sessionLog: record.sessionLog || null,
       });
       await redis.set(`designround:session:${sessionId}`, payload, 'EX', SESSION_TTL_SEC);
     } catch (err) {
@@ -112,6 +143,7 @@ export function createSessionStore({ problemBank, feedbackLlmClient = null } = {
         ended: Boolean(parsed.ended),
         coverageSummary: parsed.coverageSummary || null,
         detailedFeedback: parsed.detailedFeedback || null,
+        sessionLog: parsed.sessionLog || null,
         lastSilenceNudgeAt: 0,
         nudgedForCurrentSilence: false,
       };
@@ -190,6 +222,7 @@ export function createSessionStore({ problemBank, feedbackLlmClient = null } = {
     if (!check.ok) return check;
     const { record, problem } = check;
     record.ended = true;
+    record.endedAt = Date.now();
     const feedback = await generateDetailedFeedback({
       sessionState: record.sessionState,
       problem,
@@ -197,6 +230,7 @@ export function createSessionStore({ problemBank, feedbackLlmClient = null } = {
     });
     record.coverageSummary = feedback.coverage;
     record.detailedFeedback = feedback;
+    record.sessionLog = buildSessionLog(record);
     await persist(sessionId);
     return {
       ok: true,
@@ -204,6 +238,7 @@ export function createSessionStore({ problemBank, feedbackLlmClient = null } = {
       problem,
       coverageSummary: record.coverageSummary,
       detailedFeedback: feedback,
+      sessionLog: record.sessionLog,
     };
   }
 

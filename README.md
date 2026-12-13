@@ -220,27 +220,60 @@ uvicorn main:app --app-dir services/voice --port 8000 --reload
 
 Run each long-lived command in its own terminal.
 
-### 3. Build and test
+### 3. Build, preflight, and test
 
 ```bash
-npm test
-npm run build
-pytest services/voice
+npm run doctor         # preflight checks for API, Redis, Mongo, LLM, Voice, STT, TTS
+npm test               # Node/React workspaces (Vitest)
+npm run lint           # ESLint across JS workspaces
+npm run build          # Production Vite build
+python -m pytest services/voice
 ```
+
+### 4. Optional local voice engines (`services/voice`)
+
+Local TTS (**Kokoro** or **Piper**) and local STT (**faster-whisper**) are optional installs in `services/voice`:
+
+```bash
+# Kokoro ONNX TTS (default when TTS_PROVIDER=local, LOCAL_TTS_ENGINE=kokoro)
+pip install kokoro-onnx
+
+# Or Piper TTS (when LOCAL_TTS_ENGINE=piper)
+pip install piper-tts
+
+# Optional local Whisper STT (when STT_PROVIDER=local)
+pip install faster-whisper
+```
+
+For quick zero-quota UI/flow testing without hitting Groq or local GPU models, set `LLM_MOCK=true`, `STT_MOCK=true`, and `TTS_MOCK=true`.
 
 ## Configuration
 
-| Variable       | Example                                    | Purpose                                        |
-| -------------- | ------------------------------------------ | ---------------------------------------------- |
-| `MONGO_URL`    | `mongodb://localhost:27017/interviewboard` | MongoDB connection string                      |
-| `REDIS_URL`    | `redis://localhost:6379`                   | Live session state and rate limiting           |
-| `LLM_BASE_URL` | `https://api.groq.com/openai/v1`           | OpenAI-compatible endpoint                     |
-| `LLM_API_KEY`  | `<your-groq-api-key>`                      | Your Groq API key. Never commit it.            |
-| `LLM_MODEL`    | `qwen/qwen3.8-27b`                         | The single Qwen model used everywhere          |
-| `FAST_MODEL`   | defaults to `LLM_MODEL`                    | Optional override for quick replies            |
-| `SMART_MODEL`  | defaults to `LLM_MODEL`                    | Optional override for deep probing and scoring |
+| Variable               | Default / Example                          | Purpose                                                                                              |
+| ---------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `MONGO_URL`            | `mongodb://localhost:27017/interviewboard` | MongoDB connection string                                                                            |
+| `REDIS_URL`            | `redis://localhost:6379`                   | Live session state (4h TTL; memory fallback is dev-only)                                             |
+| `CLIENT_ORIGIN`        | `http://localhost:5173`                    | Comma-separated CORS allowlist                                                                       |
+| `HTTP_RATE_LIMIT_PER_MIN` | `120`                                   | Per-IP HTTP `/api` rolling rate limit per minute                                                     |
+| `LLM_BASE_URL`         | `https://api.groq.com/openai/v1`           | OpenAI-compatible endpoint                                                                           |
+| `LLM_API_KEY`          | `<your-groq-api-key>`                      | Your Groq API key. Never commit it.                                                                  |
+| `LLM_MODEL`            | `qwen/qwen3.8-27b`                         | Default Qwen model (`reasoning_effort: "none"`)                                                      |
+| `FAST_MODEL`           | defaults to `LLM_MODEL`                    | Model used for fast structured signals & rubric evaluation                                           |
+| `SMART_MODEL`          | defaults to `LLM_MODEL`                    | Model used for interviewer replies & end-of-round feedback reports                                   |
+| `FALLBACK_LLM_MODEL`   | `openai/gpt-oss-20b`                       | Explicit fallback model if primary fails                                                             |
+| `LLM_MOCK`             | `false` (`true` for offline mode)          | Returns canned schema-valid signals, rubric updates, interviewer replies, and feedback at zero quota |
+| `SESSION_TOKEN_CAP`    | `200000`                                   | Per-session total token cap; wraps session cleanly at cap                                            |
+| `STT_PROVIDER`         | `groq` \| `local`                          | Speech-to-text backend (`groq` Whisper or local `faster-whisper`)                                    |
+| `STT_MOCK`             | `false`                                    | Canned STT responses with synthetic word timestamps                                                  |
+| `STT_MODEL`            | `whisper-large-v3`                         | Groq Whisper model identifier                                                                        |
+| `TTS_PROVIDER`         | `local` \| `groq` \| `mock`                | Text-to-speech backend                                                                               |
+| `LOCAL_TTS_ENGINE`     | `kokoro` \| `piper`                        | Engine used inside `services/voice` when `TTS_PROVIDER=local`                                        |
+| `TTS_VOICE`            | `am_adam` (local) / `troy` (groq)          | Single locked interviewer voice ID for the whole session                                             |
+| `TTS_MOCK`             | `false`                                    | Canned WAV synthesis for zero-quota testing                                                          |
+| `VOICE_SERVICE_URL`    | `http://localhost:8000`                    | URL of `services/voice` FastAPI service                                                              |
+| `ENDPOINT_SILENCE_MS`  | `750`                                      | End-of-speech VAD wait window (extended by `+600ms` on continuation words or drawing)                |
 
-> **Tip:** `FAST_MODEL` and `SMART_MODEL` exist so you can split work across two models later. Until then, leave them unset and everything uses `LLM_MODEL`.
+> **Token Budgeter & Split Behavior:** `tokenBudgeter` tracks per-model per-minute (`8,000 TPM`) and per-day (`200,000 TPD`) usage directly from Groq `x-ratelimit-*` headers, honors `retry-after` up to 2 retries on `429`, and drops low-priority background work (interval notes / optional rubric calls) before starving spoken interviewer replies.
 
 ## Roadmap
 

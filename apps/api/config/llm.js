@@ -18,6 +18,7 @@ export function getLLMClient() {
     cachedClient = new OpenAI({
       apiKey: llmApiKey,
       baseURL: llmBaseUrl,
+      maxRetries: 0,
     });
     cachedKey = llmApiKey;
     cachedBaseUrl = llmBaseUrl;
@@ -34,4 +35,15 @@ export function getModel(tier = 'fast') {
   const { fastModel, smartModel, llmModel } = getEnv();
   if (tier === 'smart') return smartModel || llmModel;
   return fastModel || llmModel;
+}
+
+export function getFallbackModel() {
+  const { fallbackModel, llmModel } = getEnv();
+  return fallbackModel && fallbackModel !== llmModel ? fallbackModel : null;
+}
+
+export function getFallbackModels() {
+  const { fallbackModel, llmModel } = getEnv();
+  const list = [fallbackModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b'].filter(Boolean);
+  return [...new Set(list)].filter((m) => m !== llmModel);
 }

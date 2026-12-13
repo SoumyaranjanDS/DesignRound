@@ -36,13 +36,33 @@ export function createApp({
         if (!origin || allowedOrigins.has(origin)) {
           return cb(null, true);
         }
-        return cb(new Error('CORS origin not allowed'));
+        const err = new Error('CORS origin not allowed');
+        err.status = 403;
+        return cb(err);
       },
       credentials: true,
     })
   );
   app.use(express.json({ limit: '2mb' }));
   app.use(cookieParser());
+
+  // Per-IP HTTP rate limiting (60s rolling window)
+  const ipBuckets = new Map();
+  const maxHttpPerMin = Number(process.env.HTTP_RATE_LIMIT_PER_MIN || 120);
+  app.use('/api', (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    let bucket = ipBuckets.get(ip);
+    if (!bucket || now - bucket.windowStart > 60_000) {
+      bucket = { windowStart: now, count: 0 };
+      ipBuckets.set(ip, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > maxHttpPerMin) {
+      return res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+    }
+    return next();
+  });
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -70,8 +90,11 @@ export function createApp({
   app.use('/', apiRouter);
 
   app.use((err, _req, res, _next) => {
+    if (err?.status === 403) {
+      return res.status(403).json({ error: err.message });
+    }
     logger.error({ err: err.message }, 'Unhandled API error');
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   });
 
   app.locals.problemBank = resolvedProblems;

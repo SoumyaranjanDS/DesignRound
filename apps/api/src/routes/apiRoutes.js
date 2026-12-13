@@ -1,6 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
-import { toPublicSessionView } from '../sessions/sessionStore.js';
+import { buildSessionLog, toPublicSessionView } from '../sessions/sessionStore.js';
+import { runPreflightChecks } from '../utils/preflight.js';
 
 const CreateSessionSchema = z.object({
   problemId: z.string().min(1).default('url-shortener'),
@@ -16,6 +17,15 @@ export function createApiRouter({ problemBank, sessionStore }) {
 
   router.get('/problems', (_req, res) => {
     res.json({ problems: problemBank.listPublic() });
+  });
+
+  router.get('/preflight', async (_req, res, next) => {
+    try {
+      const report = await runPreflightChecks();
+      return res.json(report);
+    } catch (err) {
+      return next(err);
+    }
   });
 
   router.post('/sessions', async (req, res, next) => {
@@ -69,7 +79,22 @@ export function createApiRouter({ problemBank, sessionStore }) {
         session: toPublicSessionView(check.record, check.problem),
         coverage: check.coverageSummary,
         detailedFeedback: check.detailedFeedback,
+        sessionLog: check.sessionLog,
       });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/sessions/:id/export', async (req, res, next) => {
+    try {
+      const check = await sessionStore.verifySession(req.params.id, readToken(req));
+      if (!check.ok) {
+        const status = check.reason === 'not_found' ? 404 : 401;
+        return res.status(status).json({ error: 'Invalid or missing session credentials' });
+      }
+      const log = check.record.sessionLog || buildSessionLog(check.record);
+      return res.json(log);
     } catch (err) {
       return next(err);
     }

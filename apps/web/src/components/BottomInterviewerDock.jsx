@@ -12,11 +12,14 @@ export function BottomInterviewerDock({
   paused = false,
   micEnabled = false,
   userSpeaking = false,
-  liveTranscript = '',
-  voiceEngine = 'live_speech',
   headsetMode = false,
+  pttMode = false,
+  voiceNotice = '',
   onToggleMic,
   onToggleHeadset,
+  onTogglePttMode,
+  onStartPtt,
+  onStopPtt,
   onFlushSpeech,
   onStopSpeaking,
   onTogglePause,
@@ -45,6 +48,11 @@ export function BottomInterviewerDock({
     <div className="pointer-events-none fixed bottom-4 inset-x-0 z-30 flex flex-col items-center px-4 gap-2.5">
       {chatOpen && (
         <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border border-[var(--dr-border)] bg-[var(--dr-surface)]/95 backdrop-blur-md p-4 shadow-2xl space-y-3">
+          {voiceNotice && (
+            <div className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[11px] font-mono text-amber-500">
+              {voiceNotice}
+            </div>
+          )}
           <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
             {transcript.slice(-6).map((m, idx) => (
               <div
@@ -65,12 +73,12 @@ export function BottomInterviewerDock({
                 {m.text}
               </div>
             ))}
-            {liveTranscript && (
+            {userSpeaking && (
               <div className="text-xs leading-relaxed rounded-lg px-3 py-2 bg-emerald-500/15 border border-emerald-500/40 text-[var(--dr-ink)] ml-8">
                 <span className="font-mono text-[10px] uppercase mr-2 text-emerald-500">
-                  You (live)
+                  You (listening)
                 </span>
-                {liveTranscript}
+                Capturing speech for Whisper...
               </div>
             )}
             {streamingText && (
@@ -149,7 +157,19 @@ export function BottomInterviewerDock({
             {micEnabled ? (userSpeaking ? 'Speaking' : 'Mic On') : 'Mic Off'}
           </button>
 
-          {micEnabled && userSpeaking && (
+          {micEnabled && pttMode && (
+            <button
+              type="button"
+              onPointerDown={onStartPtt}
+              onPointerUp={onStopPtt}
+              onPointerLeave={onStopPtt}
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-500 transition cursor-pointer select-none"
+            >
+              Hold Speak
+            </button>
+          )}
+
+          {micEnabled && userSpeaking && !pttMode && (
             <button
               type="button"
               onClick={onFlushSpeech}
@@ -163,13 +183,28 @@ export function BottomInterviewerDock({
           {micEnabled && (
             <button
               type="button"
+              onClick={onTogglePttMode}
+              className={`hidden sm:inline-flex px-2.5 py-1.5 rounded-xl border text-[11px] font-mono transition cursor-pointer ${
+                pttMode
+                  ? 'bg-[#FF5A1F]/15 text-[#FF5A1F] border-[#FF5A1F]/50'
+                  : 'bg-[var(--dr-canvas)] text-[var(--dr-muted)] border-[var(--dr-border)]'
+              }`}
+              title="Toggle optional Push-to-Talk (hands-free VAD is default)"
+            >
+              {pttMode ? 'PTT' : 'Auto'}
+            </button>
+          )}
+
+          {micEnabled && (
+            <button
+              type="button"
               onClick={onToggleHeadset}
               className={`hidden sm:inline-flex px-2.5 py-1.5 rounded-xl border text-[11px] font-mono transition cursor-pointer ${
                 headsetMode
                   ? 'bg-[#0F1115] text-white border-[#0F1115]'
                   : 'bg-[var(--dr-canvas)] text-[var(--dr-muted)] border-[var(--dr-border)]'
               }`}
-              title={`Engine: ${voiceEngine === 'live_speech' ? 'Live Web Speech' : 'Whisper Audio'} · Toggle headset barge-in`}
+              title="Whisper STT · Toggle headset barge-in"
             >
               {headsetMode ? 'Headset' : 'Speaker'}
             </button>

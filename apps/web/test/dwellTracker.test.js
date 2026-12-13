@@ -73,4 +73,37 @@ describe('dwellTracker', () => {
     expect(hitTestElements(100, 102, diagonalArrow)).toBe('diag');
     expect(hitTestElements(180, 20, diagonalArrow)).toBeNull();
   });
+
+  it('suppresses dwell during text editing and after notifyActivity cooldown, defaulting hesitation to 20s', () => {
+    let editing = true;
+    const tracker = createDwellTracker({
+      sampleIntervalMs: 50,
+      minDwellMs: 500,
+      activityCooldownMs: 4000,
+      isTextEditing: () => editing,
+    });
+
+    // Stationary pointer while .excalidraw-wysiwyg / text editing is active -> suppressed
+    tracker.onPointerUpdate({ x: 160, y: 160, elements, t: 0 });
+    const duringEdit = tracker.onPointerUpdate({ x: 160, y: 160, elements, t: 25000 });
+    expect(duringEdit.suppressed).toBe(true);
+    expect(duringEdit.emitted).toBeNull();
+
+    // Stop text editing, trigger recent onChange activity -> suppressed for cooldown
+    editing = false;
+    tracker.notifyActivity(25100);
+    const duringCooldown = tracker.onPointerUpdate({ x: 160, y: 160, elements, t: 27000 });
+    expect(duringCooldown.suppressed).toBe(true);
+    expect(duringCooldown.emitted).toBeNull();
+
+    // After cooldown expires, dwell starts fresh and requires >= 20s for hesitation
+    tracker.onPointerUpdate({ x: 160, y: 160, elements, t: 30000 });
+    const at10s = tracker.onPointerUpdate({ x: 160, y: 160, elements, t: 40000 });
+    expect(at10s.emitted).toBeNull();
+    expect(at10s.active.isHesitation).toBe(false);
+
+    const at20s = tracker.onPointerUpdate({ x: 160, y: 160, elements, t: 50500 });
+    expect(at20s.emitted?.elementId).toBe('inner');
+    expect(at20s.active.isHesitation).toBe(true);
+  });
 });

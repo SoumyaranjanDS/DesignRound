@@ -1,9 +1,13 @@
 import { z } from 'zod';
+import { getEnv } from '../../config/env.js';
 import { getLLMClient, getModel } from '../../config/llm.js';
 import { logger } from '../../config/logger.js';
-import { callWithRetryAndTimeout, stripThinkingTags } from './qwenHelpers.js';
-import { computeDeterministicCoverage } from '../engine/rubric.js';
+import { generateMockDetailedFeedback } from './mockProvider.js';
+import { callWithRetryAndTimeout, recordTokenUsage, stripThinkingTags } from './qwenHelpers.js';
+import { verifyQuoteEvidence } from './evaluator.js';
+import { computeRubricCoverage } from '../engine/rubric.js';
 import { formatGraphCompact } from '../engine/turnAssembler.js';
+import { tokenBudgeter } from './tokenBudgeter.js';
 
 export const DetailedFeedbackSchema = z.object({
   overallSummary: z.string().min(1),
@@ -22,7 +26,7 @@ export const DetailedFeedbackSchema = z.object({
 
 const FEEDBACK_SYSTEM_PROMPT = [
   'You are a senior engineering interviewer writing a thorough, constructive post-interview feedback report.',
-  'Given the transcript, periodic interviewer notes, diagram state, revisions, and deterministic rubric coverage, return JSON only matching:',
+  'Given the transcript, periodic interviewer notes, diagram state, revisions, and quote-verified rubric counts, return JSON only matching:',
   '{ "overallSummary": string, "strengths": [string], "areasToImprove": [string], "recommendations": [string], "evidenceQuotes": [{ "quote": string, "context": string }] }',
   'Rules:',
   '- Be specific, honest, and grounded ONLY in what the candidate actually said or drew.',
@@ -68,7 +72,7 @@ export async function generateDetailedFeedback({
   llmClient = null,
   model = null,
 }) {
-  const coverage = computeDeterministicCoverage(sessionState, problem);
+  const coverage = computeRubricCoverage(sessionState, problem);
   const notes = sessionState.interviewerNotes || [];
   const candidateTurns = sessionState.transcript.filter((t) => t.role === 'candidate');
 
@@ -77,6 +81,21 @@ export async function generateDetailedFeedback({
       coverage,
       intervalNotes: notes,
       ...buildFallbackFeedback(sessionState, coverage, problem),
+    };
+  }
+
+  if (!llmClient && getEnv().llmMock) {
+    const parsed = DetailedFeedbackSchema.parse(
+      generateMockDetailedFeedback({ sessionState, problem, coverage })
+    );
+    const verifiedQuotes = (parsed.evidenceQuotes || []).filter((q) =>
+      verifyQuoteEvidence(q.quote, { sessionState })
+    );
+    return {
+      coverage,
+      intervalNotes: notes,
+      ...parsed,
+      evidenceQuotes: verifiedQuotes,
     };
   }
 
@@ -96,23 +115,31 @@ export async function generateDetailedFeedback({
       ...sessionState.transcript.slice(-24).map((m) => `${m.role}: ${m.text}`),
     ].join('\n');
 
+    const isQwen = String(resolvedModel).toLowerCase().includes('qwen');
     const response = await callWithRetryAndTimeout(
       (signal) =>
-        client.chat.completions.create(
-          {
+        tokenBudgeter.runChatCompletion({
+          client,
+          callType: 'feedback',
+          signal,
+          params: {
             model: resolvedModel,
             temperature: 0.2,
             response_format: { type: 'json_object' },
-            max_tokens: 750,
+            max_tokens: 550,
+            ...(isQwen ? { reasoning_effort: 'none' } : {}),
             messages: [
               { role: 'system', content: FEEDBACK_SYSTEM_PROMPT },
               { role: 'user', content: userPrompt },
             ],
           },
-          { signal }
-        ),
-      { timeoutMs: 8000, maxRetries: 1 }
+        }),
+      { timeoutMs: 8000, maxRetries: 1, model: resolvedModel }
     );
+
+    if (response?.usage) {
+      recordTokenUsage(sessionState, response.usage, { model: resolvedModel, callType: 'feedback' });
+    }
 
     const raw = stripThinkingTags(response?.choices?.[0]?.message?.content || '');
     const cleaned = raw
@@ -120,11 +147,15 @@ export async function generateDetailedFeedback({
       .replace(/```$/i, '')
       .trim();
     const parsed = DetailedFeedbackSchema.parse(JSON.parse(cleaned));
+    const verifiedQuotes = (parsed.evidenceQuotes || []).filter((q) =>
+      verifyQuoteEvidence(q.quote, { sessionState })
+    );
 
     return {
       coverage,
       intervalNotes: notes,
       ...parsed,
+      evidenceQuotes: verifiedQuotes,
     };
   } catch (err) {
     logger.warn(

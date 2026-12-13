@@ -6,7 +6,8 @@ import {
   processDiagramCommit,
 } from '../canvas/classifier.js';
 import { decideNextAction } from './director.js';
-import { getPhaseRubricItems } from './rubric.js';
+import { decideNaturalAction } from './naturalFlow.js';
+import { getPhaseRubricItems, markRubricItemState } from './rubric.js';
 import { createSessionState } from './sessionState.js';
 import { assembleCandidateTurn } from './turnAssembler.js';
 
@@ -165,4 +166,128 @@ export async function replaySession({
     turnRecords,
     classifierSnapshot: getClassifierSnapshot(classifier),
   };
+}
+
+/**
+ * Replays recorded multimodal events through Floor Control, structured signals,
+ * deterministic natural Director, openQuestion tracker, and parkingLot.
+ */
+export async function replayNaturalDirector({
+  problem,
+  durationMin = 45,
+  startedAt = 0,
+  events = [],
+  mockSignalExtractor = async () => ({}),
+  mockEvaluator = async () => ({}),
+}) {
+  const sessionState = createSessionState({
+    sessionId: `natural-replay-${problem.id}`,
+    problem,
+    durationMin,
+    startedAt,
+  });
+
+  const classifier = createClassifierState();
+  const directives = [];
+  let userSpeaking = false;
+  let isInterviewerSpeaking = false;
+
+  for (const evt of events) {
+    if (evt.type === 'speech:status') {
+      userSpeaking = Boolean(evt.speaking);
+      if (userSpeaking) sessionState.lastCandidateActivityT = evt.t;
+      continue;
+    }
+
+    if (evt.type === 'typing:status') {
+      sessionState.lastTypingT = evt.t;
+      sessionState.lastCandidateActivityT = evt.t;
+      continue;
+    }
+
+    if (evt.type === 'change:batch') {
+      processChangeBatch(classifier, evt.ops || []);
+      const lastT = evt.ops?.[evt.ops.length - 1]?.t ?? startedAt;
+      sessionState.lastCanvasActivityT = lastT;
+      sessionState.lastCandidateActivityT = lastT;
+      sessionState.graph = getClassifierSnapshot(classifier, lastT).graph;
+      continue;
+    }
+
+    if (evt.type === 'playback:done') {
+      isInterviewerSpeaking = false;
+      sessionState.floorState = 'thinking_pause';
+      continue;
+    }
+
+    if (evt.type === 'user:text' || evt.type === 'tick') {
+      const nowT = evt.t;
+      const isSilenceNudge = evt.type === 'tick' && Boolean(evt.isSilenceNudge);
+      const signals =
+        evt.signals ||
+        (evt.type === 'user:text'
+          ? await mockSignalExtractor({ text: evt.text, sessionState, t: nowT })
+          : {
+              answeredLastQuestion: true,
+              midThought: false,
+              askedQuestion: null,
+              activeThread: null,
+            });
+
+      const evalResult = evt.evalResult || (await mockEvaluator({ evt, sessionState }));
+      const newlyCoveredItems = [];
+      for (const item of evalResult.covered || []) {
+        if (sessionState.rubric[item.id] && !sessionState.rubric[item.id].covered) {
+          markRubricItemState(sessionState, item.id, {
+            status: 'covered',
+            quote: item.quote || '',
+            t: nowT,
+          });
+          newlyCoveredItems.push(item.id);
+        }
+      }
+      for (const item of evalResult.partial || []) {
+        if (sessionState.rubric[item.id] && !sessionState.rubric[item.id].covered) {
+          markRubricItemState(sessionState, item.id, {
+            status: 'partial',
+            quote: item.quote || '',
+            gap: item.gap || '',
+            t: nowT,
+          });
+        }
+      }
+
+      if (evt.type === 'user:text') {
+        userSpeaking = false;
+        sessionState.lastCandidateActivityT = nowT;
+        sessionState.lastCandidateSpeechT = nowT;
+        sessionState.transcript.push({ role: 'candidate', text: evt.text, t: nowT });
+      }
+
+      const directive = decideNaturalAction(sessionState, {
+        signals,
+        factualErrors: evalResult.factualErrors || [],
+        askedQuestion: signals.askedQuestion || evalResult.askedQuestion || null,
+        newlyCoveredItems,
+        candidateText: evt.text || '',
+        userSpeaking,
+        isInterviewerSpeaking,
+        isSilenceNudge,
+        nowMs: nowT,
+        problem,
+        warmupMaxMs: evt.warmupMaxMs,
+      });
+
+      directives.push({
+        t: nowT,
+        flowStage: sessionState.flowStage,
+        floorState: directive.floorState,
+        openQuestion: sessionState.openQuestion ? { ...sessionState.openQuestion } : null,
+        parkingLot: sessionState.parkingLot.map((p) => ({ ...p })),
+        directive,
+      });
+    }
+  }
+
+  return { sessionState, directives };
 }

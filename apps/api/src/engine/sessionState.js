@@ -20,9 +20,21 @@ export function createSessionState({
     phaseStartedAt: startedAt,
     flowStage: 'warmup_intro',
     theoryTurns: 0,
+    floorState: 'thinking_pause',
+    openQuestion: null, // { text, thread, status: 'open' | 'answered' | 'deflected', askedAt }
+    parkingLot: [], // Array<{ topic, question, reason, addedAt, resolved }>
+    topicProbeCounts: {}, // { [thread]: count }
+    speechStats: {
+      interviewerMs: 0,
+      candidateMs: 0,
+      lastQuestionAt: null,
+    },
+    wrapUpCompleted: false,
     interviewerNotes: [],
     requirements: [],
     decisions: [],
+    statedFacts: [],
+    lastQuestions: [],
     graph: { nodes: [], edges: [], notes: [] },
     revisionHistory: [],
     rubric: buildSessionRubric(problem),
@@ -31,6 +43,9 @@ export function createSessionState({
     pendingProbes: [],
     transcript: [],
     lastCandidateActivityT: startedAt,
+    lastCandidateSpeechT: null,
+    lastCanvasActivityT: null,
+    lastTypingT: null,
     paused: false,
     pausedAt: null,
     pausedTotalMs: 0,
@@ -40,6 +55,7 @@ export function createSessionState({
     tokenUsage: {
       promptTokens: 0,
       completionTokens: 0,
+      reasoningTokens: 0,
       totalTokens: 0,
       cap: tokenCap,
     },

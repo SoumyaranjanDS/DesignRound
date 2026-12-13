@@ -13,6 +13,21 @@ import { ThemeToggle } from '../components/ThemeToggle.jsx';
 
 const STORAGE_KEY = 'designround_active_session';
 
+const OFFLINE_PREFLIGHT = {
+  ok: false,
+  requiredTextOk: false,
+  requiredVoiceOk: false,
+  checks: {
+    api: { ok: false, detail: 'API unreachable' },
+    llm: { ok: false, detail: 'Unknown' },
+    redis: { ok: false, detail: 'Unknown' },
+    mongo: { ok: false, detail: 'Unknown' },
+    voiceService: { ok: false, detail: 'Unknown' },
+    stt: { ok: false, detail: 'Unknown' },
+    tts: { ok: false, detail: 'Unknown' },
+  },
+};
+
 function formatRemaining(ms) {
   const safe = Math.max(0, Math.floor(ms / 1000));
   const mins = String(Math.floor(safe / 60)).padStart(2, '0');
@@ -43,16 +58,95 @@ export function InterviewRoomPage() {
   const [micChecking, setMicChecking] = useState(false);
   const [micError, setMicError] = useState('');
   const [micLevel, setMicLevel] = useState(0);
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [voiceEngine, setVoiceEngine] = useState('live_speech');
   const [userSpeaking, setUserSpeaking] = useState(false);
   const [headsetMode, setHeadsetMode] = useState(false);
+  const [pttMode, setPttMode] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const [preflight, setPreflight] = useState(null);
+  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [reconnectBanner, setReconnectBanner] = useState('');
+  const retriedTtsRef = useRef(new Set());
+  const stageRef = useRef(stage);
+  const wasDisconnectedRef = useRef(false);
+
+  async function refreshPreflight() {
+    setPreflightLoading(true);
+    try {
+      const res = await api.get('/api/preflight');
+      setPreflight(res.data);
+    } catch {
+      setPreflight(OFFLINE_PREFLIGHT);
+    } finally {
+      setPreflightLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/api/preflight')
+      .then((res) => {
+        if (active) setPreflight(res.data);
+      })
+      .catch(() => {
+        if (active) setPreflight(OFFLINE_PREFLIGHT);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    stageRef.current = stage;
+  }, [stage]);
+
+  // Safety watchdog: never allow the input bar to stay stuck disabled in 'thinking'
+  useEffect(() => {
+    if (aiStatus !== 'thinking') return undefined;
+    const id = setTimeout(() => {
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
+      setVoiceNotice((prev) => prev || 'Response timed out — ready for your next message.');
+    }, 15_000);
+    return () => clearTimeout(id);
+  }, [aiStatus]);
 
   // Live countdown ticker
   useEffect(() => {
     const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Optional Spacebar push-to-talk shortcut (only active when pttMode is toggled on)
+  useEffect(() => {
+    if (!pttMode || !micEnabled || stage === 'lobby' || stage === 'summary') return undefined;
+
+    function isTypingTarget(target) {
+      if (!target) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return true;
+      return Boolean(target.closest?.('.excalidraw-wysiwyg'));
+    }
+
+    function onKeyDown(e) {
+      if (e.code === 'Space' && !e.repeat && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        voiceRef.current?.startPushToTalk();
+      }
+    }
+
+    function onKeyUp(e) {
+      if (e.code === 'Space' && !isTypingTarget(e.target)) {
+        voiceRef.current?.stopPushToTalk();
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [pttMode, micEnabled, stage]);
 
   // Create or resume session on mount
   useEffect(() => {
@@ -137,10 +231,38 @@ export function InterviewRoomPage() {
           return prev === 'speaking' ? 'listening' : prev;
         });
       },
+      onAudioStart: (meta) => {
+        if (!meta?.isAck) {
+          socketRef.current?.emit('playback:started', {
+            seq: meta?.seq ?? 0,
+            playedAt: meta?.playedAt || Date.now(),
+          });
+        }
+      },
+      onCaptionFallback: (payload) => {
+        setAiStatus((prev) => (prev === 'speaking' ? 'listening' : prev));
+        setVoiceNotice('Voice unavailable — showing captions & retrying same voice');
+        const key = `${payload.seq ?? 0}:${payload.text || ''}`;
+        if (payload.retryable && !payload.retried && !retriedTtsRef.current.has(key)) {
+          retriedTtsRef.current.add(key);
+          setTimeout(() => {
+            socketRef.current?.emit('tts:retry', {
+              text: payload.text,
+              seq: payload.seq ?? 0,
+            });
+          }, 650);
+        }
+      },
     });
     playerRef.current = player;
 
-    const newSocket = io(API_BASE_URL, { withCredentials: true });
+    const newSocket = io(API_BASE_URL, {
+      withCredentials: true,
+      auth: {
+        sessionId: sessionCreds.sessionId,
+        sessionToken: sessionCreds.sessionToken,
+      },
+    });
     socketRef.current = newSocket;
 
     const voice = createVoiceController({
@@ -153,36 +275,8 @@ export function InterviewRoomPage() {
         flushFn?.();
       },
       onMicLevel: (rms) => setMicLevel(rms),
-      onInterimTranscript: (text) => setLiveTranscript(text),
-      onEngineModeChange: (mode) => setVoiceEngine(mode),
-      onSpeechCommit: (text) => {
-        const cleaned = String(text || '').trim();
-        if (!cleaned) return;
-        const now = Date.now();
-        setLiveTranscript('');
-        setUserSpeaking(false);
-        setSessionView((prev) =>
-          prev
-            ? {
-                ...prev,
-                transcript: [...prev.transcript, { role: 'candidate', text: cleaned, t: now }],
-              }
-            : prev
-        );
-        setAiStatus('thinking');
-        setStreamingText('');
-        newSocket.emit('user:text', {
-          type: 'user_text',
-          text: cleaned,
-          t: now,
-          voiceEnabled: true,
-        });
-      },
       onUserSpeechStart: () => setUserSpeaking(true),
-      onUserSpeechCancel: () => {
-        setUserSpeaking(false);
-        setLiveTranscript('');
-      },
+      onUserSpeechCancel: () => setUserSpeaking(false),
       onUserSpeechEnd: () => {
         setUserSpeaking(false);
         setAiStatus('thinking');
@@ -195,6 +289,8 @@ export function InterviewRoomPage() {
     });
     voice.setTransmitEnabled(false);
     voiceRef.current = voice;
+
+    clockOffsetRef.current = performance.now() - Date.now();
 
     function syncClock() {
       const t0 = performance.now();
@@ -214,21 +310,42 @@ export function InterviewRoomPage() {
         sessionId: sessionCreds.sessionId,
         sessionToken: sessionCreds.sessionToken,
       });
+      if (wasDisconnectedRef.current) {
+        wasDisconnectedRef.current = false;
+        setReconnectBanner('Reconnected — interview session restored.');
+        setTimeout(() => {
+          setReconnectBanner((prev) =>
+            prev.startsWith('Reconnected') ? '' : prev
+          );
+        }, 3500);
+      }
     });
 
     newSocket.on('disconnect', () => {
+      wasDisconnectedRef.current = true;
       useCanvasStore.getState().setSocketConnected(false);
+      setReconnectBanner('Connection lost — reconnecting and restoring session...');
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
     });
 
     newSocket.on('session:state', (state) => {
       setSessionView(state);
+      if (state.tokenUsage) {
+        useCanvasStore.getState().setTokenUsage(state.tokenUsage);
+      }
+      if (state.sessionLog) {
+        useCanvasStore.getState().setSessionLog(state.sessionLog);
+        if (Array.isArray(state.sessionLog.turnLogs)) {
+          useCanvasStore.getState().setTurnLogs(state.sessionLog.turnLogs);
+        }
+      }
       if (state.ended) {
         voice.setTransmitEnabled(false);
         setStage('summary');
       } else if (state.workspaceOpened) {
         voice.setTransmitEnabled(true);
         setStage('workspace');
-      } else {
+      } else if (stageRef.current === 'lobby') {
         voice.setTransmitEnabled(false);
       }
     });
@@ -284,6 +401,9 @@ export function InterviewRoomPage() {
     });
 
     newSocket.on('interviewer:audio', (payload) => {
+      if (payload?.audioBase64) {
+        setVoiceNotice('');
+      }
       player.enqueue(payload);
     });
 
@@ -293,10 +413,43 @@ export function InterviewRoomPage() {
       setAiStatus('listening');
     });
 
+    newSocket.on('interviewer:floor', (payload) => {
+      if (
+        payload?.status === 'no_reply' ||
+        payload?.status === 'waiting_floor' ||
+        payload?.status === 'waiting_continuation' ||
+        payload?.status === 'error'
+      ) {
+        setStreamingText('');
+        setAiStatus('listening');
+      }
+      if (payload?.phase) {
+        setSessionView((prev) => (prev ? { ...prev, phase: payload.phase } : prev));
+      }
+    });
+
+    newSocket.on('turn:timings', (timings) => {
+      if (timings) {
+        useCanvasStore.getState().setLastTimings(timings);
+      }
+    });
+
+    newSocket.on('turn:log', (log) => {
+      if (log) {
+        useCanvasStore.getState().appendTurnLog(log);
+      }
+    });
+
     newSocket.on('interviewer:done', (payload) => {
       setStreamingText('');
       if (!player.isPlaying()) {
         setAiStatus('listening');
+      }
+      if (payload.tokenUsage) {
+        useCanvasStore.getState().setTokenUsage(payload.tokenUsage);
+      }
+      if (payload.timings) {
+        useCanvasStore.getState().setLastTimings(payload.timings);
       }
       setSessionView((prev) =>
         prev
@@ -328,18 +481,26 @@ export function InterviewRoomPage() {
       voice.stop();
       setMicEnabled(false);
       sessionStorage.removeItem(STORAGE_KEY);
+      if (payload?.sessionLog) {
+        useCanvasStore.getState().setSessionLog(payload.sessionLog);
+      }
       setSessionView((prev) => ({
         ...(prev || {}),
         ...(payload.session || {}),
         ended: true,
         coverageSummary: payload.coverage,
         detailedFeedback: payload.detailedFeedback || payload.session?.detailedFeedback || null,
+        sessionLog: payload.sessionLog || payload.session?.sessionLog || prev?.sessionLog || null,
       }));
       setStage('summary');
     });
 
     newSocket.on('error', (err) => {
-      if (err?.message) setErrorMsg(err.message);
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
+      if (err?.message) {
+        setErrorMsg(err.message);
+        setVoiceNotice(err.message);
+      }
     });
 
     return () => {
@@ -409,6 +570,12 @@ export function InterviewRoomPage() {
     voiceRef.current?.setHeadsetMode(next);
   }
 
+  function handleTogglePttMode() {
+    const next = !pttMode;
+    setPttMode(next);
+    voiceRef.current?.setPushToTalkMode(next);
+  }
+
   function handleStopSpeaking() {
     playerRef.current?.stopImmediately();
     socketRef.current?.emit('barge_in', { t: Date.now() });
@@ -418,8 +585,13 @@ export function InterviewRoomPage() {
 
   function handleSendMessage(text) {
     if (!socketRef.current || !sessionCreds) return;
+    if (!socketRef.current.connected) {
+      setVoiceNotice('Connection lost — reconnecting to DesignRound server...');
+      return;
+    }
     playerRef.current?.unlock?.();
     const now = Date.now();
+    setVoiceNotice('');
     setSessionView((prev) =>
       prev
         ? {
@@ -504,9 +676,11 @@ export function InterviewRoomPage() {
         micChecked={micChecked}
         micChecking={micChecking}
         micLevel={micLevel}
-        liveTranscript={liveTranscript}
         micError={micError}
         headsetMode={headsetMode}
+        preflight={preflight}
+        preflightLoading={preflightLoading}
+        onRefreshPreflight={refreshPreflight}
         onRunMicCheck={handleRunMicCheck}
         onToggleHeadset={handleToggleHeadset}
         onJoinWithVoice={() => handleJoinCall(true)}
@@ -530,6 +704,32 @@ export function InterviewRoomPage() {
             <BrandLogo size="sm" />
             <div className="flex items-center gap-2.5">
               <ThemeToggle />
+              {(sessionView.sessionLog || sessionView.transcript) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const data = sessionView.sessionLog || {
+                      sessionId: sessionView.sessionId,
+                      problemId: sessionView.problem?.id,
+                      transcript: sessionView.transcript,
+                      tokenUsage: sessionView.tokenUsage,
+                      turnLogs: useCanvasStore.getState().turnLogs,
+                    };
+                    const blob = new Blob([JSON.stringify(data, null, 2)], {
+                      type: 'application/json',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `designround-session-${sessionView.sessionId || 'log'}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-[var(--dr-border)] text-xs font-mono hover:border-[#FF5A1F] transition cursor-pointer"
+                >
+                  Export Session JSON
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => navigate('/')}
@@ -657,57 +857,77 @@ export function InterviewRoomPage() {
 
   if (stage === 'call') {
     return (
-      <MeetIntroView
-        problemTitle={sessionView.problem?.title}
-        flowStage={sessionView.flowStage || 'warmup_intro'}
-        messages={sessionView.transcript}
-        streamingText={streamingText}
-        aiStatus={aiStatus}
-        openingWorkspace={openingWorkspace}
-        timerLabel={timerLabel}
-        paused={sessionView.paused}
-        micEnabled={micEnabled}
-        userSpeaking={userSpeaking}
-        micLevel={micLevel}
-        liveTranscript={liveTranscript}
-        voiceEngine={voiceEngine}
-        headsetMode={headsetMode}
-        onToggleMic={handleToggleMic}
-        onToggleHeadset={handleToggleHeadset}
-        onFlushSpeech={() => voiceRef.current?.flushTurn()}
-        onStopSpeaking={handleStopSpeaking}
-        onTogglePause={handleTogglePause}
-        onSendIntroReply={handleSendMessage}
-        onOpenBoardManually={() => setStage('workspace')}
-        onEndInterview={handleEndInterview}
-      />
+      <>
+        {reconnectBanner && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#FF5A1F] text-white font-mono text-xs shadow-lg">
+            {reconnectBanner}
+          </div>
+        )}
+        <MeetIntroView
+          problemTitle={sessionView.problem?.title}
+          flowStage={sessionView.flowStage || 'warmup_intro'}
+          messages={sessionView.transcript}
+          streamingText={streamingText}
+          aiStatus={aiStatus}
+          openingWorkspace={openingWorkspace}
+          timerLabel={timerLabel}
+          paused={sessionView.paused}
+          micEnabled={micEnabled}
+          userSpeaking={userSpeaking}
+          micLevel={micLevel}
+          headsetMode={headsetMode}
+          pttMode={pttMode}
+          voiceNotice={voiceNotice}
+          onToggleMic={handleToggleMic}
+          onToggleHeadset={handleToggleHeadset}
+          onTogglePttMode={handleTogglePttMode}
+          onStartPtt={() => voiceRef.current?.startPushToTalk()}
+          onStopPtt={() => voiceRef.current?.stopPushToTalk()}
+          onFlushSpeech={() => voiceRef.current?.flushTurn()}
+          onStopSpeaking={handleStopSpeaking}
+          onTogglePause={handleTogglePause}
+          onSendIntroReply={handleSendMessage}
+          onOpenBoardManually={() => setStage('workspace')}
+          onEndInterview={handleEndInterview}
+        />
+      </>
     );
   }
 
   return (
-    <WhiteboardWorkspace
-      socket={socket}
-      problemPrompt={sessionView.problem?.prompt}
-      phase={sessionView.phase}
-      aiStatus={aiStatus}
-      lastUtterance={lastInterviewerLine}
-      streamingText={streamingText}
-      transcript={sessionView.transcript}
-      timerLabel={timerLabel}
-      paused={sessionView.paused}
-      tokenUsage={sessionView.tokenUsage}
-      micEnabled={micEnabled}
-      userSpeaking={userSpeaking}
-      liveTranscript={liveTranscript}
-      voiceEngine={voiceEngine}
-      headsetMode={headsetMode}
-      onToggleMic={handleToggleMic}
-      onToggleHeadset={handleToggleHeadset}
-      onFlushSpeech={() => voiceRef.current?.flushTurn()}
-      onStopSpeaking={handleStopSpeaking}
-      onTogglePause={handleTogglePause}
-      onSendMessage={handleSendMessage}
-      onEndInterview={handleEndInterview}
-    />
+    <>
+      {reconnectBanner && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#FF5A1F] text-white font-mono text-xs shadow-lg">
+          {reconnectBanner}
+        </div>
+      )}
+      <WhiteboardWorkspace
+        socket={socket}
+        problemPrompt={sessionView.problem?.prompt}
+        phase={sessionView.phase}
+        aiStatus={aiStatus}
+        lastUtterance={lastInterviewerLine}
+        streamingText={streamingText}
+        transcript={sessionView.transcript}
+        timerLabel={timerLabel}
+        paused={sessionView.paused}
+        tokenUsage={sessionView.tokenUsage}
+        micEnabled={micEnabled}
+        userSpeaking={userSpeaking}
+        headsetMode={headsetMode}
+        pttMode={pttMode}
+        voiceNotice={voiceNotice}
+        onToggleMic={handleToggleMic}
+        onToggleHeadset={handleToggleHeadset}
+        onTogglePttMode={handleTogglePttMode}
+        onStartPtt={() => voiceRef.current?.startPushToTalk()}
+        onStopPtt={() => voiceRef.current?.stopPushToTalk()}
+        onFlushSpeech={() => voiceRef.current?.flushTurn()}
+        onStopSpeaking={handleStopSpeaking}
+        onTogglePause={handleTogglePause}
+        onSendMessage={handleSendMessage}
+        onEndInterview={handleEndInterview}
+      />
+    </>
   );
 }

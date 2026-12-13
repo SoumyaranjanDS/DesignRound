@@ -1,39 +1,29 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 @theme {
   --font-display: 'Unbounded', 'Arial Black', 'Helvetica Neue', Arial, sans-serif;
   --font-sans: 'Space Grotesk', system-ui, -apple-system, sans-serif;
 
-  --color-bg-deep: #0a2a2f;
-  --color-accent: #ff6b2c;
-  --color-highlight: #ffd23f;
-  --color-ink: #f6f1e7;
-  --color-ink-muted: #8fb5b2;
+  --color-canvas: #fbfbf9;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f3f2ee;
+  --color-border-hairline: #e4e3dc;
+  --color-ink: #0f1115;
+  --color-ink-muted: #5a606d;
+  --color-accent: #ff5a1f;
+  --color-highlight: #f59e0b;
 }
 
 @layer base {
   body {
-    background-color: #0a2a2f;
-    color: #f6f1e7;
+    background-color: #fbfbf9;
+    color: #0f1115;
     font-family: var(--font-sans);
   }
 }
 
-@theme {
-  --font-display: "Unbounded", "Arial Black", "Helvetica Neue", Arial, sans-serif;
-  --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
-
-  --color-bg-deep: #0A2A2F;
-  --color-accent: #FF6B2C;
-  --color-highlight: #FFD23F;
-  --color-ink: #F6F1E7;
-  --color-ink-muted: #8FB5B2;
-}
-
-@layer base {
-  body {
-    background-color: #0A2A2F;
-    color: #F6F1E7;
-    font-family: var(--font-sans);
-  }
+.bg-drafting-grid {
+  background-color: #fbfbf9;
+  background-image: radial-gradient(#d7d5cc 1px, transparent 1px);
+  background-size: 24px 24px;
 }

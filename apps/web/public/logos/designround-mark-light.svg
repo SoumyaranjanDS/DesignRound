@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256" role="img" aria-label="DesignRound light mark">
+  <path d="M8 24 L24 8 H50 A42 42 0 0 1 50 92 H8 Z" fill="#FF5A1F"/>
+  <rect x="24" y="30" width="14" height="14" rx="3" fill="#FBFBF9"/>
+  <rect x="24" y="56" width="14" height="14" rx="3" fill="#FBFBF9"/>
+  <line x1="38" y1="37" x2="58" y2="47" stroke="#FBFBF9" stroke-width="4" stroke-linecap="round"/>
+  <line x1="38" y1="63" x2="58" y2="53" stroke="#FBFBF9" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="68" cy="50" r="10" fill="#FFD23F"/>
+</svg>

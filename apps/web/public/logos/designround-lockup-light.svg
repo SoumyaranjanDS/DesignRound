@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 192" width="700" height="192" role="img" aria-label="DesignRound light lockup">
+  <rect width="700" height="192" fill="#FBFBF9"/>
+  <g transform="translate(40 32)">
+    <svg width="128" height="128" viewBox="0 0 100 100">
+      <path d="M8 24 L24 8 H50 A42 42 0 0 1 50 92 H8 Z" fill="#FF5A1F"/>
+      <rect x="24" y="30" width="14" height="14" rx="3" fill="#FBFBF9"/>
+      <rect x="24" y="56" width="14" height="14" rx="3" fill="#FBFBF9"/>
+      <line x1="38" y1="37" x2="58" y2="47" stroke="#FBFBF9" stroke-width="4" stroke-linecap="round"/>
+      <line x1="38" y1="63" x2="58" y2="53" stroke="#FBFBF9" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="68" cy="50" r="10" fill="#FFD23F"/>
+    </svg>
+  </g>
+  <text x="200" y="104" font-family="Unbounded, 'Arial Black', 'Helvetica Neue', Arial, sans-serif" font-size="56" letter-spacing="-1.1"><tspan font-weight="500" fill="#0F1115">Design</tspan><tspan font-weight="800" fill="#FF5A1F">Round</tspan></text>
+  <text x="202" y="136" font-family="Unbounded, 'Arial Black', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="500" letter-spacing="2.9" fill="#5A606D">AI SYSTEM DESIGN INTERVIEWS</text>
+</svg>

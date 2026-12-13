@@ -1,0 +1,28 @@
+{
+  "id": "search-autocomplete",
+  "title": "Design Search Autocomplete",
+  "level": "intermediate",
+  "prompt": "Design a typeahead search autocomplete system.",
+  "coreConcepts": ["trie", "caching", "aggregation", "latency"],
+  "hiddenRequirements": [
+    "Top-k prefix suggestions",
+    "Freshness vs real-time updates",
+    "Abuse/profanity filtering"
+  ],
+  "expectedScale": { "qps": "50,000 autocomplete QPS with <50ms p99" },
+  "expectedComponents": [
+    "Edge cache / CDN",
+    "Trie query servers",
+    "Log aggregator / MapReduce",
+    "Trie snapshot store"
+  ],
+  "deepDiveOptions": [
+    "Precomputing top-k at each trie node",
+    "Browser debouncing + prefix caching"
+  ],
+  "probes": ["Why shouldn't every keystroke update the live trie synchronously?"],
+  "curveballs": ["Trending breaking-news queries appearing within 5 minutes"],
+  "commonMistakes": [
+    "Traversing the entire subtree on every keystroke instead of caching top-k at nodes"
+  ]
+}

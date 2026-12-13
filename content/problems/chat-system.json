@@ -1,0 +1,44 @@
+{
+  "id": "chat-system",
+  "title": "Design a Real-Time Chat System",
+  "level": "intermediate",
+  "prompt": "Design a real-time 1:1 and group chat application.",
+  "coreConcepts": ["websockets", "message-ordering", "presence", "partitioning", "offline-sync"],
+  "hiddenRequirements": [
+    "1:1 and small-group chats (up to ~200 members)",
+    "Online/offline presence and last-seen status",
+    "Multi-device sync and offline message delivery",
+    "Read receipts and message ordering guarantees"
+  ],
+  "expectedScale": {
+    "dau": "100M DAU, 50M concurrent WebSocket connections",
+    "messagesPerDay": "40B messages/day (~460k messages/sec)"
+  },
+  "expectedComponents": [
+    "WebSocket gateway servers",
+    "Service discovery / session registry (Redis)",
+    "Chat / messaging service",
+    "Message queue (Kafka)",
+    "Message store (Cassandra / partitioned KV)",
+    "Presence service & Push notification service"
+  ],
+  "deepDiveOptions": [
+    "Routing messages across stateful WebSocket gateways",
+    "Per-conversation ordering with Snowflake/sequence IDs",
+    "Thundering herd on presence heartbeats"
+  ],
+  "probes": [
+    "How does gateway A find which gateway holds User B's WebSocket?",
+    "If two users send messages concurrently, how do all clients agree on the order?",
+    "How do you handle a user coming online after a week offline without overloading the DB?"
+  ],
+  "curveballs": [
+    "End-to-end encryption where the server cannot index message bodies",
+    "Group chat scaling up to 10,000 members"
+  ],
+  "commonMistakes": [
+    "Using HTTP short polling instead of persistent WebSockets",
+    "Relying on client wall-clock timestamps for message ordering",
+    "Broadcasting presence changes to every friend synchronously on every reconnect"
+  ]
+}

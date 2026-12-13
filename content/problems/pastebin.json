@@ -1,0 +1,14 @@
+{
+  "id": "pastebin",
+  "title": "Design Pastebin",
+  "level": "beginner",
+  "prompt": "Design a service where users paste text snippets and share a short link.",
+  "coreConcepts": ["object-storage", "key-generation", "caching", "ttl"],
+  "hiddenRequirements": ["Custom expiration time", "Private vs public pastes", "Max paste size"],
+  "expectedScale": { "writes": "1M pastes/day", "reads": "10M reads/day" },
+  "expectedComponents": ["API servers", "Key generator", "Metadata DB", "Object storage", "Cache"],
+  "deepDiveOptions": ["Separating paste blob from metadata", "Cleanup of expired pastes"],
+  "probes": ["Why not store 10 MB text blobs inside the relational DB?"],
+  "curveballs": ["Syntax highlighting and search over public pastes"],
+  "commonMistakes": ["Storing large paste payloads directly in the metadata DB"]
+}

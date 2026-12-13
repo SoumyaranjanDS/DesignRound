@@ -1,0 +1,32 @@
+{
+  "id": "payment-system",
+  "title": "Design a Payment System",
+  "level": "advanced",
+  "prompt": "Design a reliable payment processing and ledger backend.",
+  "coreConcepts": ["idempotency", "double-entry-ledger", "acid", "reconciliation"],
+  "hiddenRequirements": [
+    "Exactly-once charge semantics",
+    "Double-entry ledger",
+    "Async PSP webhooks & reconciliation"
+  ],
+  "expectedScale": { "transactions": "10,000 payments/sec peak" },
+  "expectedComponents": [
+    "Payment API",
+    "Payment executor",
+    "Double-entry ledger DB",
+    "PSP adapter",
+    "Reconciliation worker"
+  ],
+  "deepDiveOptions": [
+    "Idempotency keys + DB state transitions",
+    "Handling PSP timeouts when charge status is unknown"
+  ],
+  "probes": [
+    "A client retries a payment request after a network timeout—how do you prevent double charging?"
+  ],
+  "curveballs": ["Multi-currency settlement and partial refunds"],
+  "commonMistakes": [
+    "Using floating-point numbers for money",
+    "Updating balances without an immutable ledger"
+  ]
+}

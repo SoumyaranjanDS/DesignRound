@@ -111,12 +111,17 @@ export const DirectiveSchema = z.object({
 });
 
 export const SocketPayloads = {
-  sessionJoin: z.object({ sessionId: z.string().min(1) }),
+  sessionJoin: z.object({
+    sessionId: z.string().min(1),
+    sessionToken: z.string().min(16),
+  }),
   diagramCommit: DiagramCommitSchema,
   changeBatch: z.object({
     ops: z.array(ChangeOpSchema).max(500),
   }),
   cursorDwell: CursorDwellSchema,
   userText: UserTextSchema,
+  sessionPause: z.object({ sessionId: z.string().min(1) }),
+  sessionResume: z.object({ sessionId: z.string().min(1) }),
   sessionEnd: z.object({ sessionId: z.string().min(1) }),
 };

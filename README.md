@@ -26,7 +26,7 @@ An AI interviewer that watches your whiteboard, hears you think aloud, and pushe
 
 ## Why DesignRound
 
-Most system design prep is reading. You study a URL shortener, nod along, and then freeze in a real interview because nobody asked you *"what happens when this cache goes down?"* while you were still drawing.
+Most system design prep is reading. You study a URL shortener, nod along, and then freeze in a real interview because nobody asked you _"what happens when this cache goes down?"_ while you were still drawing.
 
 Chatbots can quiz you, but they only see what you type. A real interviewer sees your diagram take shape, notices when you erase a box and say nothing, waits while you think, and interrupts at the right moment.
 
@@ -34,30 +34,30 @@ Chatbots can quiz you, but they only see what you type. A real interviewer sees 
 
 ## What it does
 
-| | Capability | What it means for you |
-|---|---|---|
-| 🧠 | **Reads the diagram, not pixels** | The whiteboard is parsed from Excalidraw element data into a compact graph of components and connections. No screenshots, no guessing at handwriting. |
-| 🎙️ | **Listens while you draw** | Speech, drawing and cursor movement share one timeline and are fused into a single "turn" before the model sees them. |
-| 👆 | **Understands "this" and "here"** | Hover a box and say *"this handles the writes"*. The interviewer resolves the pointing to the right component. |
-| 🕵️ | **Notices silent changes** | Draw a database, erase it, draw another? That is treated as a design revision and asked about later, not lost. |
-| 🧭 | **Runs a real interview structure** | Intro, requirements, estimation, API and data, high-level design, deep dive, failure handling, wrap-up. With time budgets and pacing. |
-| 🪜 | **Hints, not answers** | When you are stuck you get the smallest useful nudge. How far up the hint ladder you needed is part of your score. |
-| 📊 | **Scorecards with evidence** | Scores by dimension, with quotes and timestamps from your own interview, plus concrete practice recommendations. |
-| 🔒 | **Hidden rubric** | The rubric, hidden requirements and probes stay on the server, so the interview cannot be gamed from the browser. |
+|     | Capability                          | What it means for you                                                                                                                                 |
+| --- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🧠  | **Reads the diagram, not pixels**   | The whiteboard is parsed from Excalidraw element data into a compact graph of components and connections. No screenshots, no guessing at handwriting. |
+| 🎙️  | **Listens while you draw**          | Speech, drawing and cursor movement share one timeline and are fused into a single "turn" before the model sees them.                                 |
+| 👆  | **Understands "this" and "here"**   | Hover a box and say _"this handles the writes"_. The interviewer resolves the pointing to the right component.                                        |
+| 🕵️  | **Notices silent changes**          | Draw a database, erase it, draw another? That is treated as a design revision and asked about later, not lost.                                        |
+| 🧭  | **Runs a real interview structure** | Intro, requirements, estimation, API and data, high-level design, deep dive, failure handling, wrap-up. With time budgets and pacing.                 |
+| 🪜  | **Hints, not answers**              | When you are stuck you get the smallest useful nudge. How far up the hint ladder you needed is part of your score.                                    |
+| 📊  | **Scorecards with evidence**        | Scores by dimension, with quotes and timestamps from your own interview, plus concrete practice recommendations.                                      |
+| 🔒  | **Hidden rubric**                   | The rubric, hidden requirements and probes stay on the server, so the interview cannot be gamed from the browser.                                     |
 
 ## How an interview feels
 
-> *Illustrative example*
+> _Illustrative example_
 >
 > **Interviewer:** Let's design a service like bit.ly. Start wherever you like.
 >
-> **You** *(drawing a box labeled "API", pausing)*: Before I draw more, can I ask about scale?
+> **You** _(drawing a box labeled "API", pausing)_: Before I draw more, can I ask about scale?
 >
 > **Interviewer:** Sure. What would you like to know?
 >
-> **You** *(hovering over the database, then erasing it)* …
+> **You** _(hovering over the database, then erasing it)_ …
 >
-> **Interviewer** *(a few minutes later, at a natural pause)*: Earlier you drew a SQL database and replaced it with a key-value store. What changed your mind?
+> **Interviewer** _(a few minutes later, at a natural pause)_: Earlier you drew a SQL database and replaced it with a key-value store. What changed your mind?
 
 ## How it works
 
@@ -102,7 +102,7 @@ flowchart LR
 
 ### The core ideas
 
-1. **One timeline.** Drawing events, cursor dwell and speech are stamped on the same clock. A candidate *turn* is everything that happened between starting to speak and pausing, fused into one record such as `[pointing at: Order Service] this handles all the writes`.
+1. **One timeline.** Drawing events, cursor dwell and speech are stamped on the same clock. A candidate _turn_ is everything that happened between starting to speak and pausing, fused into one record such as `[pointing at: Order Service] this handles all the writes`.
 2. **The Director decides, the model phrases.** A deterministic, unit-testable Director picks what the interviewer should do next (nudge, probe, transition, answer a question, stay quiet). The LLM only judges answers and words the reply. It never decides phase transitions.
 3. **Diagram changes are context, not prompts.** A new box does not trigger a comment. Changes are debounced, classified (scratch work, real revision, abandoned idea, hesitation) and held until a natural pause.
 4. **Everything runs on one model.** A single Qwen model served through Groq's OpenAI-compatible API handles evaluation, interviewing and scoring. Swapping providers is an environment variable change.
@@ -121,16 +121,16 @@ flowchart LR
     H --> I["Scorecard"]
 ```
 
-| Phase | Share of time | What the interviewer is looking for |
-|---|---|---|
-| Intro | ~4% | You restate the problem in your own words |
-| Requirements | ~14% | Clarifying questions, functional vs non-functional split, scale, what is out of scope |
-| Estimation | ~10% | QPS derived from users, read/write split, storage over time |
-| API and data | ~10% | Core endpoints, main entities, storage choice **with a reason** |
-| High-level design | ~22% | Every core use case traced end to end, every requirement mapped to a component |
-| Deep dive | ~26% | One or two areas explored beyond buzzwords, with real trade-offs |
-| Failure and trade-offs | ~10% | Single points of failure, replication, failover, monitoring |
-| Wrap-up | ~4% | You summarize the design and its limits |
+| Phase                  | Share of time | What the interviewer is looking for                                                   |
+| ---------------------- | ------------- | ------------------------------------------------------------------------------------- |
+| Intro                  | ~4%           | You restate the problem in your own words                                             |
+| Requirements           | ~14%          | Clarifying questions, functional vs non-functional split, scale, what is out of scope |
+| Estimation             | ~10%          | QPS derived from users, read/write split, storage over time                           |
+| API and data           | ~10%          | Core endpoints, main entities, storage choice **with a reason**                       |
+| High-level design      | ~22%          | Every core use case traced end to end, every requirement mapped to a component        |
+| Deep dive              | ~26%          | One or two areas explored beyond buzzwords, with real trade-offs                      |
+| Failure and trade-offs | ~10%          | Single points of failure, replication, failover, monitoring                           |
+| Wrap-up                | ~4%           | You summarize the design and its limits                                               |
 
 Phases are a guide, not a rail. If you bring up caching during requirements, you still get credit for it.
 
@@ -145,7 +145,13 @@ Problems are curated records, not random prompts. Each carries its own hidden re
   "level": "beginner",
   "prompt": "Design a service like bit.ly.",
   "hiddenRequirements": ["custom aliases", "link expiry", "click analytics"],
-  "expectedComponents": ["API servers", "ID generator", "key-value store", "cache", "load balancer"],
+  "expectedComponents": [
+    "API servers",
+    "ID generator",
+    "key-value store",
+    "cache",
+    "load balancer"
+  ],
   "deepDiveOptions": [
     "unique short-code generation without collisions",
     "handling a viral link (hot key)"
@@ -161,15 +167,15 @@ Problem definitions live in [`content/problems`](./content/problems).
 
 ## Tech stack
 
-| Layer | Technology |
-|---|---|
-| **Web** | React, Vite, Tailwind CSS v4, Excalidraw |
-| **API** | Node.js, Express, Socket.IO, OpenAI SDK pointed at Groq |
-| **Language** | JavaScript (ESM) across the JS workspaces |
-| **Model** | Qwen via Groq's OpenAI-compatible endpoint |
-| **Data** | MongoDB (sessions, scorecards), Redis (live state) |
-| **Voice** | Python, FastAPI (STT, VAD and TTS arrive in milestone M4) |
-| **Shared** | Zod schemas and protocol constants in `@designround/shared` |
+| Layer        | Technology                                                  |
+| ------------ | ----------------------------------------------------------- |
+| **Web**      | React, Vite, Tailwind CSS v4, Excalidraw                    |
+| **API**      | Node.js, Express, Socket.IO, OpenAI SDK pointed at Groq     |
+| **Language** | JavaScript (ESM) across the JS workspaces                   |
+| **Model**    | Qwen via Groq's OpenAI-compatible endpoint                  |
+| **Data**     | MongoDB (sessions, scorecards), Redis (live state)          |
+| **Voice**    | Python, FastAPI (STT, VAD and TTS arrive in milestone M4)   |
+| **Shared**   | Zod schemas and protocol constants in `@designround/shared` |
 
 ## Workspace layout
 
@@ -224,15 +230,15 @@ pytest services/voice
 
 ## Configuration
 
-| Variable | Example | Purpose |
-|---|---|---|
-| `MONGO_URL` | `mongodb://localhost:27017/interviewboard` | MongoDB connection string |
-| `REDIS_URL` | `redis://localhost:6379` | Live session state and rate limiting |
-| `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible endpoint |
-| `LLM_API_KEY` | `<your-groq-api-key>` | Your Groq API key. Never commit it. |
-| `LLM_MODEL` | `qwen/qwen3.8-27b` | The single Qwen model used everywhere |
-| `FAST_MODEL` | defaults to `LLM_MODEL` | Optional override for quick replies |
-| `SMART_MODEL` | defaults to `LLM_MODEL` | Optional override for deep probing and scoring |
+| Variable       | Example                                    | Purpose                                        |
+| -------------- | ------------------------------------------ | ---------------------------------------------- |
+| `MONGO_URL`    | `mongodb://localhost:27017/interviewboard` | MongoDB connection string                      |
+| `REDIS_URL`    | `redis://localhost:6379`                   | Live session state and rate limiting           |
+| `LLM_BASE_URL` | `https://api.groq.com/openai/v1`           | OpenAI-compatible endpoint                     |
+| `LLM_API_KEY`  | `<your-groq-api-key>`                      | Your Groq API key. Never commit it.            |
+| `LLM_MODEL`    | `qwen/qwen3.8-27b`                         | The single Qwen model used everywhere          |
+| `FAST_MODEL`   | defaults to `LLM_MODEL`                    | Optional override for quick replies            |
+| `SMART_MODEL`  | defaults to `LLM_MODEL`                    | Optional override for deep probing and scoring |
 
 > **Tip:** `FAST_MODEL` and `SMART_MODEL` exist so you can split work across two models later. Until then, leave them unset and everything uses `LLM_MODEL`.
 
@@ -240,15 +246,15 @@ pytest services/voice
 
 DesignRound is built in milestones. Each one is usable on its own, and text mode always works before voice.
 
-| Milestone | Focus |
-|---|---|
-| **M0** | Monorepo scaffold, shared package, CI |
-| **M1** | Canvas pipeline: Excalidraw to graph, change log, debounce, cursor dwell |
-| **M2** | Interview engine in text mode: problem bank, phases, Director, rubric evaluator |
-| **M3** | Scoring and history: scorecards, accounts, adaptive problem selection |
-| **M4** | Voice: streaming speech to text, endpointing, text to speech, barge-in |
-| **M5** | Multimodal fusion: aligning words like *"this"* and *"here"* to cursor and drawing events |
-| **M6** | Hardening: session replay tests, rate limits, error paths |
+| Milestone | Focus                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------- |
+| **M0**    | Monorepo scaffold, shared package, CI                                                     |
+| **M1**    | Canvas pipeline: Excalidraw to graph, change log, debounce, cursor dwell                  |
+| **M2**    | Interview engine in text mode: problem bank, phases, Director, rubric evaluator           |
+| **M3**    | Scoring and history: scorecards, accounts, adaptive problem selection                     |
+| **M4**    | Voice: streaming speech to text, endpointing, text to speech, barge-in                    |
+| **M5**    | Multimodal fusion: aligning words like _"this"_ and _"here"_ to cursor and drawing events |
+| **M6**    | Hardening: session replay tests, rate limits, error paths                                 |
 
 ## Design principles
 
@@ -261,13 +267,13 @@ DesignRound is built in milestones. Each one is usable on its own, and text mode
 
 ## Brand
 
-| Role | Color | Hex |
-|---|---|---|
-| Background | ![Deep teal](https://img.shields.io/badge/Deep_teal-%230A2A2F-0A2A2F?style=flat-square) | `#0A2A2F` |
+| Role           | Color                                                                                         | Hex       |
+| -------------- | --------------------------------------------------------------------------------------------- | --------- |
+| Background     | ![Deep teal](https://img.shields.io/badge/Deep_teal-%230A2A2F-0A2A2F?style=flat-square)       | `#0A2A2F` |
 | Primary accent | ![Burnt orange](https://img.shields.io/badge/Burnt_orange-%23FF6B2C-FF6B2C?style=flat-square) | `#FF6B2C` |
-| Highlight | ![Sunny yellow](https://img.shields.io/badge/Sunny_yellow-%23FFD23F-FFD23F?style=flat-square) | `#FFD23F` |
-| Text | ![Warm cream](https://img.shields.io/badge/Warm_cream-%23F6F1E7-F6F1E7?style=flat-square) | `#F6F1E7` |
-| Secondary text | ![Soft sage](https://img.shields.io/badge/Soft_sage-%238FB5B2-8FB5B2?style=flat-square) | `#8FB5B2` |
+| Highlight      | ![Sunny yellow](https://img.shields.io/badge/Sunny_yellow-%23FFD23F-FFD23F?style=flat-square) | `#FFD23F` |
+| Text           | ![Warm cream](https://img.shields.io/badge/Warm_cream-%23F6F1E7-F6F1E7?style=flat-square)     | `#F6F1E7` |
+| Secondary text | ![Soft sage](https://img.shields.io/badge/Soft_sage-%238FB5B2-8FB5B2?style=flat-square)       | `#8FB5B2` |
 
 **Typeface:** [Unbounded](https://fonts.google.com/specimen/Unbounded) (500 and 800) for the logo and headings.
 
@@ -289,6 +295,6 @@ Released under the MIT License. See [`LICENSE`](./LICENSE).
 
 Built by **[Soumyaranjan](https://github.com/SoumyaranjanDS)** · [Portfolio](https://soumya.site) · [LinkedIn](https://www.linkedin.com/in/soumyaranjanlink/)
 
-*Practice the round before the round.*
+_Practice the round before the round._
 
 </div>

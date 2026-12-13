@@ -1,0 +1,26 @@
+{
+  "id": "rate-limiter",
+  "title": "Design a Distributed Rate Limiter",
+  "level": "intermediate",
+  "prompt": "Design an API rate limiter to protect backend services.",
+  "coreConcepts": ["rate-limiting", "redis", "atomicity", "distributed-state"],
+  "hiddenRequirements": [
+    "Rule configurability per user/IP/route",
+    "Fail-open vs fail-closed behavior",
+    "Standard 429 headers"
+  ],
+  "expectedScale": { "requests": "1M requests/sec at edge" },
+  "expectedComponents": ["API gateway / middleware", "Rule config cache", "Redis cluster"],
+  "deepDiveOptions": [
+    "Token bucket vs sliding window log/counter",
+    "Race conditions in Redis read-modify-write"
+  ],
+  "probes": [
+    "How do you avoid race conditions when two API servers update the same counter concurrently?"
+  ],
+  "curveballs": ["Cross-region global rate limits with sub-10ms latency"],
+  "commonMistakes": [
+    "Non-atomic GET-then-SET on Redis counters",
+    "Blocking requests synchronously if Redis is slow"
+  ]
+}

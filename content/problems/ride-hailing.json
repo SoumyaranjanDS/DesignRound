@@ -1,0 +1,28 @@
+{
+  "id": "ride-hailing",
+  "title": "Design a Ride-Hailing Service",
+  "level": "advanced",
+  "prompt": "Design a ride-hailing backend like Uber for matching riders and drivers.",
+  "coreConcepts": ["geospatial-indexing", "state-machines", "concurrency", "websockets"],
+  "hiddenRequirements": [
+    "Driver location update frequency",
+    "Trip state machine",
+    "Preventing double-booking a driver"
+  ],
+  "expectedScale": { "activeDrivers": "1M active drivers updating every 4s" },
+  "expectedComponents": [
+    "Location service",
+    "Geospatial index (QuadTree / Geohash / H3)",
+    "Dispatch / matching service",
+    "Trip DB"
+  ],
+  "deepDiveOptions": [
+    "Geohash/H3 cell lookup vs QuadTree updates",
+    "Distributed locking during driver dispatch"
+  ],
+  "probes": [
+    "How do you ensure two nearby riders aren't matched to the same driver at the same time?"
+  ],
+  "curveballs": ["Dynamic surge pricing per geo-cell"],
+  "commonMistakes": ["Running full SQL distance scans on every location ping"]
+}

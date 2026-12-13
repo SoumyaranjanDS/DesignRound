@@ -1,0 +1,45 @@
+{
+  "id": "news-feed",
+  "title": "Design a News Feed",
+  "level": "intermediate",
+  "prompt": "Design a social media home feed.",
+  "coreConcepts": ["fan-out", "caching", "pagination", "ranking", "sharding"],
+  "hiddenRequirements": [
+    "Celebrity / high-follower accounts (millions of followers)",
+    "Chronological vs ranked feed ordering",
+    "Media attachments (images/video stored separately via CDN)",
+    "Cursor-based pagination for infinite scroll"
+  ],
+  "expectedScale": {
+    "dau": "300M DAU",
+    "postsPerDay": "150M posts/day (~1,700 writes/sec)",
+    "feedReadsPerSec": "~35,000 reads/sec average, 100k+ peak"
+  },
+  "expectedComponents": [
+    "API gateway",
+    "Post service",
+    "Fan-out service + message queue",
+    "Timeline cache (Redis)",
+    "User / social graph store",
+    "Object storage + CDN"
+  ],
+  "deepDiveOptions": [
+    "Fan-out on write vs fan-out on read vs hybrid for celebrities",
+    "Cursor-based pagination vs offset pagination when new posts arrive",
+    "Cache invalidation on post edit/delete or unfollow"
+  ],
+  "probes": [
+    "What happens when a celebrity with 20M followers posts?",
+    "Why is offset pagination broken on a live-updating feed?",
+    "What happens if a user logs in after being offline for 30 days—is their timeline still cached?"
+  ],
+  "curveballs": [
+    "Switching from reverse-chronological to ML-ranked feed",
+    "Live friend-post notifications within 2 seconds"
+  ],
+  "commonMistakes": [
+    "Pure fan-out on write without handling celebrity accounts",
+    "Querying and joining all followed users' posts at read time",
+    "Storing full media blobs inside the feed database"
+  ]
+}

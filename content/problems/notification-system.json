@@ -1,0 +1,30 @@
+{
+  "id": "notification-system",
+  "title": "Design a Notification System",
+  "level": "intermediate",
+  "prompt": "Design a multi-channel notification platform for push, SMS, and email.",
+  "coreConcepts": ["queues", "retries", "idempotency", "rate-limiting"],
+  "hiddenRequirements": [
+    "User opt-out preferences",
+    "Priority tiers (OTP vs marketing)",
+    "Deduplication"
+  ],
+  "expectedScale": { "notifications": "100M notifications/day" },
+  "expectedComponents": [
+    "Notification API",
+    "Preference store",
+    "Priority queues",
+    "Channel workers",
+    "Dead-letter queue"
+  ],
+  "deepDiveOptions": [
+    "Preventing duplicate sends on worker retry",
+    "Isolating bulk marketing spikes from OTPs"
+  ],
+  "probes": ["What happens if an email provider goes down for 15 minutes?"],
+  "curveballs": ["Scheduled digest notifications by user local timezone"],
+  "commonMistakes": [
+    "Mixing bulk and transactional queues together",
+    "No idempotency key on retries"
+  ]
+}

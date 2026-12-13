@@ -1,0 +1,27 @@
+{
+  "id": "video-streaming",
+  "title": "Design a Video Streaming Platform",
+  "level": "advanced",
+  "prompt": "Design a video upload and streaming service like YouTube.",
+  "coreConcepts": ["transcoding", "cdn", "adaptive-bitrate", "object-storage"],
+  "hiddenRequirements": [
+    "Chunked resumable uploads",
+    "Adaptive bitrate (HLS/DASH)",
+    "Thumbnails and metadata"
+  ],
+  "expectedScale": { "views": "5B views/day", "uploads": "500 hours of video/min" },
+  "expectedComponents": [
+    "Upload service",
+    "Object storage",
+    "DAG transcoding pipeline",
+    "CDN",
+    "Metadata DB"
+  ],
+  "deepDiveOptions": [
+    "Parallel GOP chunk transcoding",
+    "Edge CDN caching for popular vs long-tail videos"
+  ],
+  "probes": ["How does playback adapt smoothly when a viewer's bandwidth drops mid-video?"],
+  "curveballs": ["Live streaming with <5s glass-to-glass latency"],
+  "commonMistakes": ["Transcoding a whole 2-hour video on a single worker sequentially"]
+}

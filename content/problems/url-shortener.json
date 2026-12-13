@@ -1,0 +1,44 @@
+{
+  "id": "url-shortener",
+  "title": "Design a URL Shortener",
+  "level": "beginner",
+  "prompt": "Design a service like bit.ly.",
+  "coreConcepts": ["hashing", "key-generation", "caching", "partitioning", "rate-limiting"],
+  "hiddenRequirements": [
+    "Custom aliases (user-specified short codes)",
+    "Configurable link expiry / TTL",
+    "Click analytics (total clicks, referrer, timestamp)",
+    "301 vs 302 redirect behavior"
+  ],
+  "expectedScale": {
+    "newLinksPerDay": "100M/day (~1,160 writes/sec)",
+    "readWriteRatio": "100:1 (~116,000 reads/sec)",
+    "retention": "5 years (~182B links, ~90 TB)"
+  },
+  "expectedComponents": [
+    "Load balancer",
+    "API servers",
+    "ID / short-code generator",
+    "Key-value store",
+    "Distributed cache (Redis)"
+  ],
+  "deepDiveOptions": [
+    "Unique short-code generation without collisions (base62 counter vs hash + retry)",
+    "Handling a viral link (hot key in cache)",
+    "301 permanent vs 302 temporary redirect trade-off for analytics"
+  ],
+  "probes": [
+    "What happens if two users try to shorten the exact same long URL?",
+    "How would you prevent abuse, spam, or predictable enumeration of short URLs?",
+    "If one short URL gets 1M requests/sec, how does your cache survive?"
+  ],
+  "curveballs": [
+    "Multi-region active-active writes without short-code collisions",
+    "Near real-time click analytics dashboard without slowing down redirects"
+  ],
+  "commonMistakes": [
+    "Using raw auto-increment IDs exposed publicly (enumerable)",
+    "Skipping caching on a 100:1 read-heavy workload",
+    "Using 301 permanent redirects when click analytics are required"
+  ]
+}

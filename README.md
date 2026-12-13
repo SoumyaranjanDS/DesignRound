@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./apps/web/public/logos/designround-lockup.svg" alt="DesignRound" width="560" />
+<img src="./apps/web/public/logos/designround-lockup-light.svg" alt="DesignRound" width="560" />
 
 <br />
 

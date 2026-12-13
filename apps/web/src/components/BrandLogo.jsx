@@ -1,4 +1,4 @@
-export function BrandMark({ className = 'h-9 w-9', cutout = '#FBFBF9' }) {
+export function BrandMark({ className = 'h-9 w-9', cutout = 'var(--dr-cutout, #FBFBF9)' }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -17,7 +17,11 @@ export function BrandMark({ className = 'h-9 w-9', cutout = '#FBFBF9' }) {
   );
 }
 
-export function BrandLogo({ showTagline = false, size = 'md', cutout = '#FBFBF9' }) {
+export function BrandLogo({
+  showTagline = false,
+  size = 'md',
+  cutout = 'var(--dr-cutout, #FBFBF9)',
+}) {
   const sizes = {
     sm: { mark: 'h-8 w-8', title: 'text-lg', tagline: 'text-[9px]' },
     md: { mark: 'h-10 w-10', title: 'text-2xl', tagline: 'text-[10px]' },
@@ -30,12 +34,12 @@ export function BrandLogo({ showTagline = false, size = 'md', cutout = '#FBFBF9'
       <BrandMark className={`${s.mark} shrink-0`} cutout={cutout} />
       <div className="flex flex-col leading-none">
         <div className={`font-display tracking-tight ${s.title}`}>
-          <span className="font-medium text-[#0F1115]">Design</span>
+          <span className="font-medium text-[var(--dr-ink)]">Design</span>
           <span className="font-extrabold text-[#FF5A1F]">Round</span>
         </div>
         {showTagline && (
           <span
-            className={`mt-1 font-display font-medium uppercase tracking-[0.22em] text-[#5A606D] ${s.tagline}`}
+            className={`mt-1 font-display font-medium uppercase tracking-[0.22em] text-[var(--dr-muted)] ${s.tagline}`}
           >
             AI SYSTEM DESIGN INTERVIEWS
           </span>

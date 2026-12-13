@@ -1,21 +1,50 @@
 import { useState } from 'react';
 import { BrandLogo } from './BrandLogo.jsx';
 import { InterviewerAvatar } from './InterviewerAvatar.jsx';
+import { ThemeToggle } from './ThemeToggle.jsx';
+import { useTheme } from '../util/themeContext.js';
 
+/**
+ * Split-screen Zoom/Meet call stage (Interviewer tile + Candidate "You" tile)
+ * with live captions, collapsible chat drawer, mic meter, manual send trigger, and controls.
+ */
 export function MeetIntroView({
   problemTitle = 'Design a URL Shortener',
+  flowStage = 'warmup_intro',
   messages = [],
   streamingText = '',
   aiStatus = 'speaking',
   openingWorkspace = false,
   timerLabel = '45:00',
   paused = false,
+  micEnabled = false,
+  userSpeaking = false,
+  micLevel = 0,
+  liveTranscript = '',
+  voiceEngine = 'live_speech',
+  headsetMode = false,
+  onToggleMic,
+  onToggleHeadset,
+  onFlushSpeech,
+  onStopSpeaking,
   onTogglePause,
   onSendIntroReply,
   onOpenBoardManually,
   onEndInterview,
 }) {
   const [reply, setReply] = useState('');
+  const [captionsOpen, setCaptionsOpen] = useState(true);
+  const { isDark } = useTheme();
+
+  const stageLabel =
+    flowStage === 'warmup_intro'
+      ? 'Intro & Greeting'
+      : flowStage === 'theory_warmup'
+        ? 'Quick Engineering Warm-up'
+        : 'Transitioning to Whiteboard';
+
+  const meterPct = Math.min(100, Math.round(micLevel * 1800));
+  const cutout = isDark ? '#141923' : '#FFFFFF';
 
   function handleSubmit(e) {
     e.preventDefault();
@@ -26,37 +55,53 @@ export function MeetIntroView({
   }
 
   return (
-    <div className="min-h-screen w-full bg-drafting-grid text-[#0F1115] flex flex-col">
-      <header className="h-16 px-6 border-b border-[#E4E3DC] bg-white/85 backdrop-blur-md flex items-center justify-between gap-4">
+    <div className="h-screen w-screen bg-[var(--dr-canvas)] text-[var(--dr-ink)] flex flex-col overflow-hidden">
+      {/* Top Call Bar */}
+      <header className="h-14 shrink-0 px-6 border-b border-[var(--dr-border)] bg-[var(--dr-surface)] flex items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
-          <BrandLogo size="sm" showTagline={false} cutout="#FFFFFF" />
-          <span className="hidden sm:inline-block truncate text-xs font-mono text-[#5A606D]">
-            {problemTitle}
+          <BrandLogo
+            size="sm"
+            showTagline={false}
+            theme={isDark ? 'dark' : 'light'}
+            cutout={cutout}
+          />
+          <span className="hidden sm:inline-block truncate text-xs font-mono text-[var(--dr-muted)]">
+            {stageLabel} · {problemTitle}
           </span>
         </div>
 
         <div className="flex items-center gap-2.5 text-xs">
-          <span className="px-2.5 py-1 rounded-full bg-[#F3F2EE] border border-[#E4E3DC] font-mono text-[#0F1115]">
+          <span className="px-2.5 py-1 rounded-full bg-[var(--dr-surface-muted)] border border-[var(--dr-border)] font-mono text-[var(--dr-ink)]">
             {paused ? `PAUSED · ${timerLabel}` : timerLabel}
           </span>
           <button
             type="button"
             onClick={onTogglePause}
-            className="px-3 py-1 rounded-lg border border-[#E4E3DC] bg-white text-[#5A606D] hover:text-[#0F1115] transition cursor-pointer"
+            className="px-3 py-1 rounded-lg border border-[var(--dr-border)] text-[var(--dr-muted)] hover:text-[var(--dr-ink)] transition cursor-pointer"
           >
             {paused ? 'Resume' : 'Pause'}
           </button>
+          <ThemeToggle />
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col items-center justify-center px-6 py-8">
-        <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-5 gap-6 items-stretch">
-          <div className="lg:col-span-3 rounded-2xl border border-[#E4E3DC] bg-white p-8 flex flex-col items-center justify-center relative min-h-[340px] shadow-[0_20px_50px_-15px_rgba(15,17,21,0.08)]">
-            <span className="absolute top-4 left-4 px-2.5 py-1 rounded-md bg-[#F3F2EE] border border-[#E4E3DC] text-[11px] font-mono text-[#5A606D]">
+      {/* Main Split-Screen Call + Optional Captions Sidebar */}
+      <main className="flex-1 min-h-0 flex p-4 gap-4">
+        {/* Split-Screen 2-Tile Video Stage (intentionally dark studio tiles for video-call ergonomics) */}
+        <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Left Tile: AI Interviewer */}
+          <div
+            className={`rounded-2xl border bg-[#141821] text-white p-8 flex flex-col items-center justify-center relative transition ${
+              aiStatus === 'speaking'
+                ? 'border-[#FF5A1F] shadow-[0_0_0_1px_rgba(255,90,31,0.45)]'
+                : 'border-[#283042]'
+            }`}
+          >
+            <span className="absolute top-4 left-4 px-2.5 py-1 rounded-md bg-black/40 border border-white/10 text-[11px] font-mono text-[#E4E3DC]">
               {openingWorkspace
-                ? 'AI opening whiteboard...'
+                ? 'Opening whiteboard...'
                 : aiStatus === 'speaking'
-                  ? 'Interviewer speaking'
+                  ? 'Speaking'
                   : aiStatus === 'thinking'
                     ? 'Thinking...'
                     : 'Listening'}
@@ -69,34 +114,95 @@ export function MeetIntroView({
             />
 
             <div className="mt-6 text-center space-y-1">
-              <h2 className="font-display text-lg font-bold text-[#0F1115]">
+              <h2 className="font-display text-lg font-bold text-white">
                 Design<span className="text-[#FF5A1F]">Round</span> AI
               </h2>
-              <p className="text-xs text-[#5A606D] uppercase tracking-[0.18em]">
+              <p className="text-xs text-[#A1A7B3] uppercase tracking-[0.18em]">
                 Staff Systems Interviewer
               </p>
             </div>
 
             {openingWorkspace && (
-              <div className="mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#FFF7ED] border border-[#FF5A1F]/40 text-xs font-medium text-[#FF5A1F]">
-                <span className="h-2 w-2 rounded-full bg-[#FF5A1F] animate-pulse" />
-                Opening Excalidraw Design Workspace...
+              <div className="mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#FF5A1F]/20 border border-[#FF5A1F]/50 text-xs font-medium text-[#FFD23F]">
+                <span className="h-2 w-2 rounded-full bg-[#FFD23F] animate-pulse" />
+                Opening DesignRound Studio Whiteboard...
               </div>
             )}
           </div>
 
-          <div className="lg:col-span-2 rounded-2xl border border-[#E4E3DC] bg-white p-5 flex flex-col justify-between gap-4 shadow-xs">
-            <div className="space-y-3 overflow-y-auto max-h-72 pr-1">
-              <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#5A606D]">
-                Live Captions
+          {/* Right Tile: Candidate ("You") */}
+          <div
+            className={`rounded-2xl border bg-[#141821] text-white p-8 flex flex-col items-center justify-center relative transition ${
+              userSpeaking
+                ? 'border-emerald-400 shadow-[0_0_0_1px_rgba(52,211,153,0.45)]'
+                : 'border-[#283042]'
+            }`}
+          >
+            <span className="absolute top-4 left-4 px-2.5 py-1 rounded-md bg-black/40 border border-white/10 text-[11px] font-mono text-[#E4E3DC]">
+              {micEnabled
+                ? userSpeaking || liveTranscript
+                  ? 'Speaking — live speech'
+                  : voiceEngine === 'live_speech'
+                    ? 'Mic Listening · Live STT'
+                    : 'Mic Listening · Whisper'
+                : 'Mic Muted'}
+            </span>
+
+            <div
+              className={`h-28 w-28 rounded-full border-2 flex items-center justify-center transition ${
+                userSpeaking || liveTranscript
+                  ? 'border-emerald-400 bg-emerald-500/20 scale-105'
+                  : 'border-white/20 bg-white/5'
+              }`}
+            >
+              <span className="font-display text-2xl font-bold text-white">You</span>
+            </div>
+
+            <div className="mt-6 w-full max-w-sm space-y-2 text-center">
+              <div className="text-sm font-medium text-white">Candidate</div>
+              {micEnabled ? (
+                <>
+                  <div className="mx-auto w-52 h-2 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-400 transition-all duration-75"
+                      style={{ width: `${Math.max(4, meterPct)}%` }}
+                    />
+                  </div>
+                  {liveTranscript && (
+                    <div className="mt-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 px-3 py-2 text-xs text-emerald-100 leading-relaxed">
+                      <span className="font-mono text-[10px] uppercase text-emerald-400 mr-1.5">
+                        Live:
+                      </span>
+                      {liveTranscript}
+                    </div>
+                  )}
+                  {!headsetMode && aiStatus === 'speaking' && (
+                    <div className="text-[11px] text-[#FFD23F]/90">
+                      Echo-safe: wait for AI pause or click Interrupt AI
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="text-xs text-[#A1A7B3]">Typing or turn on mic below</div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Live Captions & Text Fallback Panel */}
+        {captionsOpen && (
+          <aside className="hidden lg:flex w-96 shrink-0 rounded-2xl border border-[var(--dr-border)] bg-[var(--dr-surface)] p-4 flex-col justify-between gap-3">
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--dr-muted)]">
+                Live Transcript
               </div>
               {messages.map((m, idx) => (
                 <div
                   key={idx}
-                  className={`rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                  className={`rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
                     m.role === 'interviewer'
-                      ? 'bg-[#F3F2EE] text-[#0F1115]'
-                      : 'bg-[#0F1115] text-white ml-4'
+                      ? 'bg-[var(--dr-surface-muted)] text-[var(--dr-ink)]'
+                      : 'bg-[#0F1115] text-white ml-4 border border-white/10'
                   }`}
                 >
                   <div
@@ -109,8 +215,16 @@ export function MeetIntroView({
                   {m.text}
                 </div>
               ))}
+              {liveTranscript && (
+                <div className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-emerald-500/15 border border-emerald-400/40 text-[var(--dr-ink)] ml-4">
+                  <div className="text-[10px] font-mono uppercase mb-1 text-emerald-500">
+                    You (speaking live)
+                  </div>
+                  {liveTranscript}
+                </div>
+              )}
               {streamingText && (
-                <div className="rounded-xl px-3.5 py-2.5 text-sm leading-relaxed bg-[#F3F2EE] text-[#0F1115]">
+                <div className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed bg-[var(--dr-surface-muted)] text-[var(--dr-ink)]">
                   <div className="text-[10px] font-mono uppercase mb-1 text-[#FF5A1F]">
                     Interviewer
                   </div>
@@ -119,43 +233,100 @@ export function MeetIntroView({
               )}
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-2.5">
+            <form
+              onSubmit={handleSubmit}
+              className="flex items-center gap-2 pt-2 border-t border-[var(--dr-border)]"
+            >
               <input
                 type="text"
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
                 disabled={openingWorkspace || aiStatus === 'thinking'}
-                placeholder="Restate the problem in your own words..."
-                className="w-full rounded-xl bg-[#FBFBF9] border border-[#E4E3DC] px-3.5 py-2.5 text-sm text-[#0F1115] placeholder:text-[#5A606D]/60 focus:outline-none focus:border-[#FF5A1F]"
+                placeholder="Type a response (or speak with mic)..."
+                className="flex-1 rounded-xl bg-[var(--dr-canvas)] border border-[var(--dr-border)] px-3 py-2 text-xs text-[var(--dr-ink)] placeholder:text-[var(--dr-muted)]/60 focus:outline-none focus:border-[#FF5A1F]"
               />
               <button
                 type="submit"
                 disabled={openingWorkspace || aiStatus === 'thinking' || !reply.trim()}
-                className="w-full py-2.5 rounded-xl bg-[#FF5A1F] text-white font-semibold text-xs hover:bg-[#e84b12] disabled:opacity-40 transition cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-[#FF5A1F] text-white font-semibold text-xs hover:bg-[#e84b12] disabled:opacity-40 transition cursor-pointer"
               >
-                {aiStatus === 'thinking' ? 'Thinking...' : 'Send Reply'}
+                Send
               </button>
             </form>
-          </div>
-        </div>
+          </aside>
+        )}
       </main>
 
-      <footer className="pb-6 px-6 flex justify-center">
-        <div className="inline-flex items-center gap-3 rounded-2xl border border-[#E4E3DC] bg-white px-4 py-2.5 shadow-xl text-xs">
+      {/* Bottom Meet Control Bar */}
+      <footer className="pb-5 px-6 flex justify-center shrink-0">
+        <div className="inline-flex flex-wrap items-center gap-2.5 rounded-2xl border border-[var(--dr-border)] bg-[var(--dr-surface)] px-4 py-2.5 shadow-2xl text-xs">
+          <button
+            type="button"
+            onClick={onToggleMic}
+            className={`px-4 py-2 rounded-xl font-semibold transition cursor-pointer ${
+              micEnabled
+                ? userSpeaking
+                  ? 'bg-emerald-500 text-[#0F1115]'
+                  : 'bg-[#FF5A1F] text-white'
+                : 'bg-[var(--dr-surface-muted)] text-[var(--dr-ink)] hover:opacity-80'
+            }`}
+          >
+            {micEnabled ? (userSpeaking ? 'Speaking...' : 'Mic On') : 'Enable Mic'}
+          </button>
+
+          {micEnabled && userSpeaking && (
+            <button
+              type="button"
+              onClick={onFlushSpeech}
+              className="px-3 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-500 transition cursor-pointer"
+              title="Send what you just said immediately"
+            >
+              Send Speech →
+            </button>
+          )}
+
+          {micEnabled && (
+            <button
+              type="button"
+              onClick={onToggleHeadset}
+              className="px-3 py-2 rounded-xl border border-[var(--dr-border)] text-[11px] font-mono text-[var(--dr-muted)] hover:text-[var(--dr-ink)] transition cursor-pointer"
+            >
+              {headsetMode ? 'Headset' : 'Speaker'}
+            </button>
+          )}
+
+          {aiStatus === 'speaking' && (
+            <button
+              type="button"
+              onClick={onStopSpeaking}
+              className="px-3.5 py-2 rounded-xl border border-[#FF5A1F]/60 text-[#FF5A1F] font-medium hover:bg-[#FF5A1F]/10 transition cursor-pointer"
+            >
+              Interrupt AI
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setCaptionsOpen((c) => !c)}
+            className="hidden lg:inline-flex px-3.5 py-2 rounded-xl border border-[var(--dr-border)] text-[var(--dr-muted)] hover:text-[var(--dr-ink)] transition cursor-pointer"
+          >
+            {captionsOpen ? 'Hide Captions' : 'Show Captions'}
+          </button>
+
           <button
             type="button"
             onClick={onOpenBoardManually}
-            className="px-4 py-2 rounded-xl border border-[#E4E3DC] text-[#0F1115] font-medium hover:border-[#0F1115]/40 transition cursor-pointer"
+            className="px-3.5 py-2 rounded-xl border border-[var(--dr-border)] text-[var(--dr-muted)] hover:text-[var(--dr-ink)] transition cursor-pointer"
           >
-            Open Board Manually →
+            Open Board →
           </button>
 
           <button
             type="button"
             onClick={onEndInterview}
-            className="px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 transition cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-500 hover:bg-rose-500/25 transition cursor-pointer"
           >
-            End Interview
+            Leave Call
           </button>
         </div>
       </footer>

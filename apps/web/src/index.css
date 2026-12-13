@@ -14,16 +14,78 @@
   --color-highlight: #f59e0b;
 }
 
+:root {
+  --dr-canvas: #fbfbf9;
+  --dr-surface: #ffffff;
+  --dr-surface-alt: #f8f7f4;
+  --dr-surface-muted: #f3f2ee;
+  --dr-border: #e4e3dc;
+  --dr-ink: #0f1115;
+  --dr-muted: #5a606d;
+  --dr-dot: #d7d5cc;
+  --dr-cutout: #ffffff;
+}
+
+[data-theme='dark'] {
+  --dr-canvas: #0b0e14;
+  --dr-surface: #141923;
+  --dr-surface-alt: #181e2a;
+  --dr-surface-muted: #1e2534;
+  --dr-border: #283042;
+  --dr-ink: #f3f4f6;
+  --dr-muted: #9ca3af;
+  --dr-dot: #232a3b;
+  --dr-cutout: #141923;
+}
+
 @layer base {
   body {
-    background-color: #fbfbf9;
-    color: #0f1115;
+    background-color: var(--dr-canvas);
+    color: var(--dr-ink);
     font-family: var(--font-sans);
+    transition:
+      background-color 180ms ease,
+      color 180ms ease;
   }
 }
 
 .bg-drafting-grid {
-  background-color: #fbfbf9;
-  background-image: radial-gradient(#d7d5cc 1px, transparent 1px);
+  background-color: var(--dr-canvas);
+  background-image: radial-gradient(var(--dr-dot) 1px, transparent 1px);
   background-size: 24px 24px;
+}
+
+/* Customized DesignRound Architecture Studio theme over Excalidraw */
+.designround-canvas .excalidraw {
+  --color-primary: #ff5a1f;
+  --color-primary-darker: #e84b12;
+  --color-primary-darkest: #c93c0a;
+  --color-primary-light: rgba(255, 90, 31, 0.14);
+  --color-primary-light-darker: rgba(255, 90, 31, 0.22);
+  --default-border-color: var(--dr-border);
+  font-family: var(--font-sans);
+}
+
+.designround-canvas .excalidraw.theme--light {
+  --island-bg-color: rgba(255, 255, 255, 0.94);
+  --view-background-color: #fbfbf9;
+}
+
+.designround-canvas .excalidraw.theme--dark {
+  --island-bg-color: rgba(20, 25, 35, 0.94);
+  --view-background-color: #0e121a;
+}
+
+.designround-canvas .excalidraw .App-toolbar-container,
+.designround-canvas .excalidraw .Island {
+  border-radius: 14px;
+  border: 1px solid var(--dr-border);
+  box-shadow: 0 12px 28px -12px rgba(15, 17, 21, 0.22);
+  backdrop-filter: blur(10px);
+}
+
+/* Subtle drafting dot grid behind the Excalidraw canvas */
+.designround-canvas .excalidraw .excalidraw__canvas-wrapper {
+  background-image: radial-gradient(var(--dr-dot) 1px, transparent 1px);
+  background-size: 22px 22px;
 }

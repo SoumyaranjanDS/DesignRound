@@ -21,6 +21,7 @@ export function createCanvasPipeline({
   let detachClock = () => {};
   let lastCommit = null;
   let currentElements = [];
+  let lastDrawT = null;
 
   if (socket) {
     detachClock = clock.attachSocket(socket);
@@ -76,6 +77,7 @@ export function createCanvasPipeline({
     if (skipped) return;
 
     if (newOps.length > 0) {
+      lastDrawT = t;
       pendingOpsBatch.push(...newOps);
       scheduleDebouncedCommit();
       onUpdate({
@@ -145,6 +147,8 @@ export function createCanvasPipeline({
     handlePointerUpdate,
     flushNow,
     destroy,
+    getClockNow: () => clock.now(),
+    getLastDrawT: () => lastDrawT,
     getClockOffset: () => clock.getOffset(),
     getLastCommit: () => lastCommit,
     getLatestGraph: () => changeTracker.getLatestGraph(),

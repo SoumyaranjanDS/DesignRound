@@ -9,40 +9,40 @@ export function DebugPanel() {
   const serverState = useCanvasStore((s) => s.serverState);
 
   return (
-    <aside className="w-96 shrink-0 border-l border-[#E4E3DC] bg-white text-[#0F1115] flex flex-col h-full overflow-hidden">
-      <div className="px-4 py-3 border-b border-[#E4E3DC] bg-[#F8F7F4] flex items-center justify-between">
+    <aside className="w-96 shrink-0 border-l border-[var(--dr-border)] bg-[var(--dr-surface)] text-[var(--dr-ink)] flex flex-col h-full overflow-hidden">
+      <div className="px-4 py-3 border-b border-[var(--dr-border)] bg-[var(--dr-surface-alt)] flex items-center justify-between">
         <span className="font-display text-xs font-bold uppercase tracking-[0.14em] text-[#FF5A1F]">
           Canvas Debug
         </span>
-        <span className="text-[11px] font-mono text-[#5A606D]">
+        <span className="text-[11px] font-mono text-[var(--dr-muted)]">
           scratch discarded: {serverState.scratchDiscardedCount ?? 0}
         </span>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 pb-24 space-y-5 text-xs">
         <section className="space-y-2">
-          <div className="flex items-center justify-between text-[#5A606D] font-semibold uppercase tracking-wider text-[11px]">
+          <div className="flex items-center justify-between text-[var(--dr-muted)] font-semibold uppercase tracking-wider text-[11px]">
             <span>Live Graph</span>
             <span className="font-mono">
               {graph.nodes.length}N · {graph.edges.length}E · {graph.notes.length}T
             </span>
           </div>
-          <pre className="rounded-lg bg-[#0F1115] text-[#F6F1E7] p-3 font-mono text-[11px] overflow-x-auto max-h-48">
+          <pre className="rounded-lg bg-[#0F1115] text-[#F6F1E7] border border-[var(--dr-border)] p-3 font-mono text-[11px] overflow-x-auto max-h-48">
             {JSON.stringify(graph, null, 2)}
           </pre>
         </section>
 
         <section className="space-y-2">
-          <div className="flex items-center justify-between text-[#5A606D] font-semibold uppercase tracking-wider text-[11px]">
+          <div className="flex items-center justify-between text-[var(--dr-muted)] font-semibold uppercase tracking-wider text-[11px]">
             <span>Last Net Diff</span>
             {lastCommit?.archivedAttempt && (
-              <span className="px-2 py-0.5 rounded bg-[#FFF7ED] border border-[#FF5A1F]/40 text-[#FF5A1F] font-mono text-[10px]">
+              <span className="px-2 py-0.5 rounded bg-[#FF5A1F]/15 border border-[#FF5A1F]/40 text-[#FF5A1F] font-mono text-[10px]">
                 bulk clear archived
               </span>
             )}
           </div>
           {lastCommit ? (
-            <div className="rounded-lg bg-[#FBFBF9] border border-[#E4E3DC] p-3 font-mono text-[11px] space-y-1">
+            <div className="rounded-lg bg-[var(--dr-canvas)] border border-[var(--dr-border)] p-3 font-mono text-[11px] space-y-1">
               <div className="text-emerald-700">
                 + added: {lastCommit.netDiff.added.join(', ') || 'none'}
               </div>
@@ -77,7 +77,7 @@ export function DebugPanel() {
             {(serverState.pendingProbes || []).map((probe, idx) => (
               <div
                 key={`${probe.source}-${idx}`}
-                className="rounded-md bg-[#F3F2EE] border border-[#E4E3DC] px-2.5 py-1.5 text-[11px]"
+                className="rounded-md bg-[var(--dr-surface-muted)] border border-[var(--dr-border)] px-2.5 py-1.5 text-[11px]"
               >
                 <span className="font-mono uppercase text-[10px] text-[#FF5A1F] mr-1.5">
                   [{probe.source}]
@@ -86,7 +86,7 @@ export function DebugPanel() {
               </div>
             ))}
             {serverState.revisions?.length === 0 && serverState.pendingProbes?.length === 0 && (
-              <div className="text-[#5A606D] italic">No revisions or probes detected.</div>
+              <div className="text-[var(--dr-muted)] italic">No revisions or probes detected.</div>
             )}
           </div>
         </section>

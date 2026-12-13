@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createClassifierState, getClassifierSnapshot } from '../canvas/classifier.js';
 import { getPhaseBudgetMs } from '../engine/director.js';
-import { computeDeterministicCoverage } from '../engine/rubric.js';
+import { generateDetailedFeedback } from '../llm/feedbackGenerator.js';
 import { createSessionState } from '../engine/sessionState.js';
 import { toPublicProblem } from '../problems/problemBank.js';
 import { getEnv } from '../../config/env.js';
@@ -34,11 +34,13 @@ export function toPublicSessionView(record, problem) {
     pausedAt: sessionState.pausedAt,
     pausedTotalMs: sessionState.pausedTotalMs,
     workspaceOpened: sessionState.workspaceOpened,
+    flowStage: sessionState.flowStage || 'warmup_intro',
     transcript: sessionState.transcript,
     graph: sessionState.graph,
     tokenUsage: sessionState.tokenUsage,
     ended: Boolean(ended),
     coverageSummary: coverageSummary || null,
+    detailedFeedback: record.detailedFeedback || null,
   };
 }
 
@@ -59,7 +61,7 @@ function hydrateClassifier(snapshot) {
  * Manages active sessions with unguessable IDs + tokens, Redis persistence (when connected),
  * and automatic in-memory fallback for tests or offline Redis.
  */
-export function createSessionStore({ problemBank } = {}) {
+export function createSessionStore({ problemBank, feedbackLlmClient = null } = {}) {
   const memory = new Map();
 
   async function persist(sessionId) {
@@ -77,6 +79,7 @@ export function createSessionStore({ problemBank } = {}) {
         classifierSnapshot: getClassifierSnapshot(record.classifier),
         ended: record.ended,
         coverageSummary: record.coverageSummary || null,
+        detailedFeedback: record.detailedFeedback || null,
       });
       await redis.set(`designround:session:${sessionId}`, payload, 'EX', SESSION_TTL_SEC);
     } catch (err) {
@@ -102,11 +105,13 @@ export function createSessionStore({ problemBank } = {}) {
         sessionState: parsed.sessionState,
         classifier: hydrateClassifier(parsed.classifierSnapshot),
         turnDwells: [],
+        turnOps: [],
         pendingCommit: null,
         prevCommittedGraph: parsed.sessionState.graph || { nodes: [], edges: [], notes: [] },
         turnStartT: parsed.sessionState.lastCandidateActivityT || Date.now(),
         ended: Boolean(parsed.ended),
         coverageSummary: parsed.coverageSummary || null,
+        detailedFeedback: parsed.detailedFeedback || null,
         lastSilenceNudgeAt: 0,
         nudgedForCurrentSilence: false,
       };
@@ -137,7 +142,8 @@ export function createSessionStore({ problemBank } = {}) {
       tokenCap: sessionTokenCap,
     });
 
-    const openingGreeting = `Hi, I am your DesignRound interviewer. Today let's work on this: ${problem.prompt} Before we open the whiteboard, tell me in your own words how you understand the problem.`;
+    const openingGreeting =
+      "Hey, good to meet you! I'm your DesignRound interviewer. Today we'll start with a quick chat and a couple of engineering questions, then jump into a system design whiteboard together. To kick us off, tell me a bit about yourself and what you've been building lately.";
     sessionState.transcript.push({
       role: 'interviewer',
       text: openingGreeting,
@@ -150,11 +156,14 @@ export function createSessionStore({ problemBank } = {}) {
       sessionState,
       classifier: createClassifierState(),
       turnDwells: [],
+      turnOps: [],
       pendingCommit: null,
       prevCommittedGraph: { nodes: [], edges: [], notes: [] },
       turnStartT: startedAt,
       ended: false,
       coverageSummary: null,
+      detailedFeedback: null,
+      callGreetedVoice: false,
       lastSilenceNudgeAt: 0,
       nudgedForCurrentSilence: false,
     };
@@ -176,14 +185,26 @@ export function createSessionStore({ problemBank } = {}) {
     return { ok: true, record, problem };
   }
 
-  async function endSession(sessionId, sessionToken) {
+  async function endSession(sessionId, sessionToken, { llmClient = null } = {}) {
     const check = await verifySession(sessionId, sessionToken);
     if (!check.ok) return check;
     const { record, problem } = check;
     record.ended = true;
-    record.coverageSummary = computeDeterministicCoverage(record.sessionState, problem);
+    const feedback = await generateDetailedFeedback({
+      sessionState: record.sessionState,
+      problem,
+      llmClient: llmClient || feedbackLlmClient,
+    });
+    record.coverageSummary = feedback.coverage;
+    record.detailedFeedback = feedback;
     await persist(sessionId);
-    return { ok: true, record, problem, coverageSummary: record.coverageSummary };
+    return {
+      ok: true,
+      record,
+      problem,
+      coverageSummary: record.coverageSummary,
+      detailedFeedback: feedback,
+    };
   }
 
   return {

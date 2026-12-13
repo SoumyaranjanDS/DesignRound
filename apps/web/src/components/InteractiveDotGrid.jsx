@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useTheme } from '../util/themeContext.js';
 
 /**
  * Full-page architectural dot grid that reacts smoothly to cursor proximity
@@ -6,6 +7,12 @@ import { useEffect, useRef } from 'react';
  */
 export function InteractiveDotGrid() {
   const canvasRef = useRef(null);
+  const { isDark } = useTheme();
+  const isDarkRef = useRef(isDark);
+
+  useEffect(() => {
+    isDarkRef.current = isDark;
+  }, [isDark]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -90,17 +97,22 @@ export function InteractiveDotGrid() {
             const drawY = baseY + Math.sin(angle) * push;
             const dotRadius = 1.15 + eased * 1.65;
 
-            const red = Math.round(205 + (255 - 205) * eased);
-            const green = Math.round(203 + (90 - 203) * eased);
-            const blue = Math.round(194 + (31 - 194) * eased);
-            const alpha = 0.65 + eased * 0.35;
+            const baseR = isDarkRef.current ? 56 : 205;
+            const baseG = isDarkRef.current ? 65 : 203;
+            const baseB = isDarkRef.current ? 84 : 194;
+            const red = Math.round(baseR + (255 - baseR) * eased);
+            const green = Math.round(baseG + (90 - baseG) * eased);
+            const blue = Math.round(baseB + (31 - baseB) * eased);
+            const alpha = (isDarkRef.current ? 0.55 : 0.65) + eased * 0.35;
 
             ctx.fillStyle = `rgba(${red}, ${green}, ${blue}, ${alpha})`;
             ctx.beginPath();
             ctx.arc(drawX, drawY, dotRadius, 0, Math.PI * 2);
             ctx.fill();
           } else {
-            ctx.fillStyle = 'rgba(180, 177, 166, 0.55)';
+            ctx.fillStyle = isDarkRef.current
+              ? 'rgba(71, 85, 105, 0.48)'
+              : 'rgba(180, 177, 166, 0.55)';
             ctx.beginPath();
             ctx.arc(baseX, baseY, 1.1, 0, Math.PI * 2);
             ctx.fill();

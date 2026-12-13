@@ -87,22 +87,32 @@ function isRetryableError(err) {
  */
 export async function callWithRetryAndTimeout(
   fn,
-  { timeoutMs = 8000, maxRetries = 2, baseDelayMs = 400 } = {}
+  { timeoutMs = 8000, maxRetries = 2, baseDelayMs = 400, externalSignal = null } = {}
 ) {
   let lastError = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (externalSignal?.aborted) {
+      const abortErr = new Error('Aborted by caller');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
       const result = await fn(controller.signal);
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
       return result;
     } catch (err) {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
       lastError = err;
-      if (attempt >= maxRetries || !isRetryableError(err)) {
+      if (externalSignal?.aborted || attempt >= maxRetries || !isRetryableError(err)) {
         throw err;
       }
       const delay = baseDelayMs * 2 ** attempt;

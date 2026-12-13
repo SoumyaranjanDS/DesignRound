@@ -121,6 +121,16 @@ export const SocketPayloads = {
   }),
   cursorDwell: CursorDwellSchema,
   userText: UserTextSchema,
+  audioTurn: z.object({
+    audioBase64: z.string().min(1),
+    mimeType: z.string().default('audio/wav'),
+    startT: z.number(),
+    endT: z.number(),
+    lastDrawT: z.number().optional(),
+  }),
+  bargeIn: z.object({
+    t: z.number(),
+  }),
   sessionPause: z.object({ sessionId: z.string().min(1) }),
   sessionResume: z.object({ sessionId: z.string().min(1) }),
   sessionEnd: z.object({ sessionId: z.string().min(1) }),

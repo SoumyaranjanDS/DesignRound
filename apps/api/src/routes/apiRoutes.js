@@ -68,6 +68,7 @@ export function createApiRouter({ problemBank, sessionStore }) {
       return res.json({
         session: toPublicSessionView(check.record, check.problem),
         coverage: check.coverageSummary,
+        detailedFeedback: check.detailedFeedback,
       });
     } catch (err) {
       return next(err);

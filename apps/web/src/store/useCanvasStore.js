@@ -4,6 +4,8 @@ export const useCanvasStore = create((set) => ({
   socketConnected: false,
   apiHealth: { status: 'checking', data: null },
   debugOpen: false,
+  lastDrawT: null,
+  flushCanvasFn: null,
 
   graph: { nodes: [], edges: [], notes: [] },
   lastCommit: null,
@@ -22,6 +24,8 @@ export const useCanvasStore = create((set) => ({
   setSocketConnected: (connected) => set({ socketConnected: connected }),
   setApiHealth: (apiHealth) => set({ apiHealth }),
   toggleDebug: () => set((s) => ({ debugOpen: !s.debugOpen })),
+  setLastDrawT: (lastDrawT) => set({ lastDrawT }),
+  setFlushCanvasFn: (flushCanvasFn) => set({ flushCanvasFn }),
 
   setGraph: (graph) => set({ graph }),
   appendOps: (ops) =>

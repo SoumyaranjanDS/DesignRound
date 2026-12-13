@@ -3,9 +3,13 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { api, API_BASE_URL } from '../util/api.js';
 import { useCanvasStore } from '../store/useCanvasStore.js';
+import { createVoicePlayer } from '../voice/audioPlayer.js';
+import { createVoiceController } from '../voice/voiceController.js';
+import { PreCallLobby } from '../components/PreCallLobby.jsx';
 import { MeetIntroView } from '../components/MeetIntroView.jsx';
 import { WhiteboardWorkspace } from '../components/WhiteboardWorkspace.jsx';
 import { BrandLogo } from '../components/BrandLogo.jsx';
+import { ThemeToggle } from '../components/ThemeToggle.jsx';
 
 const STORAGE_KEY = 'designround_active_session';
 
@@ -20,16 +24,29 @@ export function InterviewRoomPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const socketRef = useRef(null);
+  const playerRef = useRef(null);
+  const voiceRef = useRef(null);
+  const clockOffsetRef = useRef(0);
 
   const [sessionCreds, setSessionCreds] = useState(null);
   const [sessionView, setSessionView] = useState(null);
-  const [stage, setStage] = useState('intro'); // 'intro' | 'workspace' | 'summary'
+  const [stage, setStage] = useState('lobby'); // 'lobby' | 'call' | 'workspace' | 'summary'
   const [openingWorkspace, setOpeningWorkspace] = useState(false);
-  const [aiStatus, setAiStatus] = useState('speaking');
+  const [aiStatus, setAiStatus] = useState('listening');
   const [streamingText, setStreamingText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [socket, setSocket] = useState(null);
+
+  const [micEnabled, setMicEnabled] = useState(false);
+  const [micChecked, setMicChecked] = useState(false);
+  const [micChecking, setMicChecking] = useState(false);
+  const [micError, setMicError] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [voiceEngine, setVoiceEngine] = useState('live_speech');
+  const [userSpeaking, setUserSpeaking] = useState(false);
+  const [headsetMode, setHeadsetMode] = useState(false);
 
   // Live countdown ticker
   useEffect(() => {
@@ -59,7 +76,13 @@ export function InterviewRoomPage() {
               if (!s.ended) {
                 setSessionCreds(saved);
                 setSessionView(s);
-                setStage(s.workspaceOpened ? 'workspace' : 'intro');
+                if (s.workspaceOpened) {
+                  setStage('workspace');
+                } else if ((s.transcript?.length || 0) > 1) {
+                  setStage('call');
+                } else {
+                  setStage('lobby');
+                }
                 setAiStatus('listening');
                 return;
               }
@@ -83,8 +106,8 @@ export function InterviewRoomPage() {
         sessionStorage.setItem(STORAGE_KEY, JSON.stringify(creds));
         setSessionCreds(creds);
         setSessionView(res.data.session);
-        setStage(res.data.session.workspaceOpened ? 'workspace' : 'intro');
-        setAiStatus('speaking');
+        setStage('lobby');
+        setAiStatus('listening');
       } catch (err) {
         if (!active) return;
         setErrorMsg(
@@ -100,16 +123,93 @@ export function InterviewRoomPage() {
     };
   }, [location.state?.forceNew, location.state?.problemId]);
 
-  // Connect Socket.IO once session credentials are ready
+  // Connect Socket.IO + Web Audio voice player/controller once session credentials are ready
   useEffect(() => {
     if (!sessionCreds) return undefined;
+
+    const player = createVoicePlayer({
+      onPlaybackChange: (playing) => {
+        if (!playing) {
+          socketRef.current?.emit('playback:done');
+        }
+        setAiStatus((prev) => {
+          if (playing) return 'speaking';
+          return prev === 'speaking' ? 'listening' : prev;
+        });
+      },
+    });
+    playerRef.current = player;
 
     const newSocket = io(API_BASE_URL, { withCredentials: true });
     socketRef.current = newSocket;
 
+    const voice = createVoiceController({
+      socket: newSocket,
+      player,
+      getClockNow: () => Math.round(performance.now() - clockOffsetRef.current),
+      getLastDrawT: () => useCanvasStore.getState().lastDrawT,
+      onBeforeSendAudio: () => {
+        const flushFn = useCanvasStore.getState().flushCanvasFn;
+        flushFn?.();
+      },
+      onMicLevel: (rms) => setMicLevel(rms),
+      onInterimTranscript: (text) => setLiveTranscript(text),
+      onEngineModeChange: (mode) => setVoiceEngine(mode),
+      onSpeechCommit: (text) => {
+        const cleaned = String(text || '').trim();
+        if (!cleaned) return;
+        const now = Date.now();
+        setLiveTranscript('');
+        setUserSpeaking(false);
+        setSessionView((prev) =>
+          prev
+            ? {
+                ...prev,
+                transcript: [...prev.transcript, { role: 'candidate', text: cleaned, t: now }],
+              }
+            : prev
+        );
+        setAiStatus('thinking');
+        setStreamingText('');
+        newSocket.emit('user:text', {
+          type: 'user_text',
+          text: cleaned,
+          t: now,
+          voiceEnabled: true,
+        });
+      },
+      onUserSpeechStart: () => setUserSpeaking(true),
+      onUserSpeechCancel: () => {
+        setUserSpeaking(false);
+        setLiveTranscript('');
+      },
+      onUserSpeechEnd: () => {
+        setUserSpeaking(false);
+        setAiStatus('thinking');
+      },
+      onBargeIn: () => {
+        setStreamingText('');
+        setAiStatus('listening');
+      },
+      onError: (msg) => setMicError(msg),
+    });
+    voice.setTransmitEnabled(false);
+    voiceRef.current = voice;
+
+    function syncClock() {
+      const t0 = performance.now();
+      newSocket.emit('ping:sync', (res) => {
+        if (typeof res?.serverTime === 'number') {
+          const t1 = performance.now();
+          clockOffsetRef.current = (t0 + t1) / 2 - res.serverTime;
+        }
+      });
+    }
+
     newSocket.on('connect', () => {
       setSocket(newSocket);
       useCanvasStore.getState().setSocketConnected(true);
+      syncClock();
       newSocket.emit('session:join', {
         sessionId: sessionCreds.sessionId,
         sessionToken: sessionCreds.sessionToken,
@@ -123,9 +223,13 @@ export function InterviewRoomPage() {
     newSocket.on('session:state', (state) => {
       setSessionView(state);
       if (state.ended) {
+        voice.setTransmitEnabled(false);
         setStage('summary');
       } else if (state.workspaceOpened) {
+        voice.setTransmitEnabled(true);
         setStage('workspace');
+      } else {
+        voice.setTransmitEnabled(false);
       }
     });
 
@@ -151,7 +255,27 @@ export function InterviewRoomPage() {
       setTimeout(() => {
         setOpeningWorkspace(false);
         setStage('workspace');
-      }, 650);
+      }, 900);
+    });
+
+    newSocket.on('speech:empty', () => {
+      setAiStatus((prev) => (prev === 'thinking' ? 'listening' : prev));
+    });
+
+    newSocket.on('speech:transcript', (payload) => {
+      const text = payload?.alignedText || payload?.text;
+      if (!text) return;
+      setSessionView((prev) =>
+        prev
+          ? {
+              ...prev,
+              transcript: [
+                ...prev.transcript,
+                { role: 'candidate', text, t: payload.t || Date.now() },
+              ],
+            }
+          : prev
+      );
     });
 
     newSocket.on('interviewer:token', ({ token }) => {
@@ -159,9 +283,21 @@ export function InterviewRoomPage() {
       setStreamingText((prev) => prev + token);
     });
 
-    newSocket.on('interviewer:done', (payload) => {
+    newSocket.on('interviewer:audio', (payload) => {
+      player.enqueue(payload);
+    });
+
+    newSocket.on('interviewer:aborted', () => {
+      player.stopImmediately();
       setStreamingText('');
       setAiStatus('listening');
+    });
+
+    newSocket.on('interviewer:done', (payload) => {
+      setStreamingText('');
+      if (!player.isPlaying()) {
+        setAiStatus('listening');
+      }
       setSessionView((prev) =>
         prev
           ? {
@@ -171,22 +307,33 @@ export function InterviewRoomPage() {
               phaseBudgetMs: payload.phaseBudgetMs,
               workspaceOpened: payload.workspaceOpened,
               tokenUsage: payload.tokenUsage,
-              transcript: [
-                ...prev.transcript,
-                { role: 'interviewer', text: payload.text, t: payload.t },
-              ],
+              transcript: payload.text
+                ? [
+                    ...prev.transcript,
+                    {
+                      role: 'interviewer',
+                      text: payload.text,
+                      t: payload.t,
+                      ...(payload.interrupted ? { interrupted: true } : {}),
+                    },
+                  ]
+                : prev.transcript,
             }
           : prev
       );
     });
 
     newSocket.on('session:ended', (payload) => {
+      player.stopImmediately();
+      voice.stop();
+      setMicEnabled(false);
       sessionStorage.removeItem(STORAGE_KEY);
       setSessionView((prev) => ({
         ...(prev || {}),
         ...(payload.session || {}),
         ended: true,
         coverageSummary: payload.coverage,
+        detailedFeedback: payload.detailedFeedback || payload.session?.detailedFeedback || null,
       }));
       setStage('summary');
     });
@@ -196,13 +343,82 @@ export function InterviewRoomPage() {
     });
 
     return () => {
+      voice.stop();
+      player.destroy();
       newSocket.disconnect();
       socketRef.current = null;
+      playerRef.current = null;
+      voiceRef.current = null;
     };
   }, [sessionCreds]);
 
+  async function handleRunMicCheck() {
+    if (!voiceRef.current) return;
+    setMicError('');
+    setMicChecking(true);
+    voiceRef.current.setTransmitEnabled(false);
+    voiceRef.current.setHeadsetMode(headsetMode);
+    const ok = await voiceRef.current.start();
+    setMicChecking(false);
+    if (ok) {
+      setMicChecked(true);
+      setMicEnabled(true);
+    }
+  }
+
+  async function handleJoinCall(withVoice) {
+    playerRef.current?.unlock?.();
+    if (!withVoice) {
+      voiceRef.current?.setTransmitEnabled(false);
+      if (micEnabled) {
+        await voiceRef.current?.stop();
+        setMicEnabled(false);
+      }
+    } else {
+      voiceRef.current?.setTransmitEnabled(true);
+      voiceRef.current?.setHeadsetMode(headsetMode);
+      const ok = await voiceRef.current?.start();
+      setMicEnabled(Boolean(ok));
+    }
+    setStage('call');
+    if (withVoice) {
+      setAiStatus('speaking');
+    }
+    socketRef.current?.emit('call:join', { voiceEnabled: withVoice });
+  }
+
+  async function handleToggleMic() {
+    if (!voiceRef.current) return;
+    if (micEnabled) {
+      voiceRef.current.setTransmitEnabled(false);
+      await voiceRef.current.stop();
+      setMicEnabled(false);
+      setUserSpeaking(false);
+    } else {
+      voiceRef.current.setTransmitEnabled(stage !== 'lobby');
+      voiceRef.current.setHeadsetMode(headsetMode);
+      const ok = await voiceRef.current.start();
+      setMicEnabled(ok);
+      if (ok) setMicChecked(true);
+    }
+  }
+
+  function handleToggleHeadset() {
+    const next = !headsetMode;
+    setHeadsetMode(next);
+    voiceRef.current?.setHeadsetMode(next);
+  }
+
+  function handleStopSpeaking() {
+    playerRef.current?.stopImmediately();
+    socketRef.current?.emit('barge_in', { t: Date.now() });
+    setStreamingText('');
+    setAiStatus('listening');
+  }
+
   function handleSendMessage(text) {
     if (!socketRef.current || !sessionCreds) return;
+    playerRef.current?.unlock?.();
     const now = Date.now();
     setSessionView((prev) =>
       prev
@@ -214,7 +430,12 @@ export function InterviewRoomPage() {
     );
     setAiStatus('thinking');
     setStreamingText('');
-    socketRef.current.emit('user:text', { type: 'user_text', text, t: now });
+    socketRef.current.emit('user:text', {
+      type: 'user_text',
+      text,
+      t: now,
+      voiceEnabled: micEnabled,
+    });
   }
 
   function handleTogglePause() {
@@ -224,6 +445,10 @@ export function InterviewRoomPage() {
   }
 
   async function handleEndInterview() {
+    playerRef.current?.stopImmediately();
+    await voiceRef.current?.stop();
+    setMicEnabled(false);
+
     if (socketRef.current && sessionCreds) {
       socketRef.current.emit('session:end', { sessionId: sessionCreds.sessionId });
     } else if (sessionCreds) {
@@ -239,7 +464,7 @@ export function InterviewRoomPage() {
 
   if (errorMsg && !sessionView) {
     return (
-      <div className="min-h-screen bg-[#FBFBF9] text-[#0F1115] flex flex-col items-center justify-center p-6 text-center space-y-4">
+      <div className="min-h-screen bg-[var(--dr-canvas)] text-[var(--dr-ink)] flex flex-col items-center justify-center p-6 text-center space-y-4">
         <BrandLogo size="md" />
         <p className="text-sm text-[#FF5A1F] max-w-md">{errorMsg}</p>
         <button
@@ -255,8 +480,8 @@ export function InterviewRoomPage() {
 
   if (!sessionView) {
     return (
-      <div className="min-h-screen bg-[#FBFBF9] text-[#5A606D] flex items-center justify-center font-mono text-xs">
-        Joining DesignRound session...
+      <div className="min-h-screen bg-[var(--dr-canvas)] text-[var(--dr-muted)] flex items-center justify-center font-mono text-xs">
+        Preparing DesignRound room...
       </div>
     );
   }
@@ -272,55 +497,156 @@ export function InterviewRoomPage() {
   const lastInterviewerLine =
     [...(sessionView.transcript || [])].reverse().find((m) => m.role === 'interviewer')?.text || '';
 
+  if (stage === 'lobby') {
+    return (
+      <PreCallLobby
+        problemTitle={sessionView.problem?.title}
+        micChecked={micChecked}
+        micChecking={micChecking}
+        micLevel={micLevel}
+        liveTranscript={liveTranscript}
+        micError={micError}
+        headsetMode={headsetMode}
+        onRunMicCheck={handleRunMicCheck}
+        onToggleHeadset={handleToggleHeadset}
+        onJoinWithVoice={() => handleJoinCall(true)}
+        onJoinTextOnly={() => handleJoinCall(false)}
+        onLeave={() => {
+          voiceRef.current?.stop();
+          sessionStorage.removeItem(STORAGE_KEY);
+          navigate('/');
+        }}
+      />
+    );
+  }
+
   if (stage === 'summary') {
     const cov = sessionView.coverageSummary;
+    const fb = sessionView.detailedFeedback;
     return (
-      <div className="min-h-screen bg-drafting-grid text-[#0F1115] p-6 flex flex-col items-center">
-        <div className="w-full max-w-3xl rounded-2xl bg-white border border-[#E4E3DC] p-8 shadow-xl space-y-6 my-8">
+      <div className="min-h-screen bg-drafting-grid text-[var(--dr-ink)] p-6 flex flex-col items-center">
+        <div className="w-full max-w-4xl rounded-2xl bg-[var(--dr-surface)] border border-[var(--dr-border)] p-8 shadow-xl space-y-7 my-8">
           <div className="flex items-center justify-between gap-4">
-            <BrandLogo size="sm" cutout="#FFFFFF" />
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="px-4 py-2 rounded-xl bg-[#0F1115] text-white text-xs font-medium hover:bg-[#FF5A1F] transition cursor-pointer"
-            >
-              Back Home
-            </button>
-          </div>
-
-          <div>
-            <div className="font-mono text-xs uppercase tracking-wider text-[#FF5A1F]">
-              Round Summary
+            <BrandLogo size="sm" />
+            <div className="flex items-center gap-2.5">
+              <ThemeToggle />
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="px-4 py-2 rounded-xl bg-[#FF5A1F] text-white text-xs font-medium hover:bg-[#e84b12] transition cursor-pointer"
+              >
+                Start Another Round
+              </button>
             </div>
-            <h1 className="font-display text-2xl font-bold mt-1">{sessionView.problem?.title}</h1>
-            <p className="text-sm text-[#5A606D] mt-1">
-              Deterministic rubric coverage: {cov?.totalCovered ?? 0} / {cov?.totalItems ?? 0} items
-            </p>
           </div>
 
-          {cov?.phaseScores && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {Object.entries(cov.phaseScores).map(([phaseName, data]) => (
-                <div
-                  key={phaseName}
-                  className="rounded-xl bg-[#FBFBF9] border border-[#E4E3DC] p-3 space-y-1"
-                >
-                  <div className="font-mono text-[10px] uppercase text-[#5A606D]">{phaseName}</div>
-                  <div className="font-display text-lg font-bold">{data.score} / 4</div>
-                  <div className="font-mono text-[11px] text-[#5A606D]">
-                    {data.covered}/{data.total} covered
-                  </div>
+          <div className="space-y-2">
+            <div className="font-mono text-xs uppercase tracking-wider text-[#FF5A1F]">
+              Interview Feedback Report
+            </div>
+            <h1 className="font-display text-2xl font-bold">{sessionView.problem?.title}</h1>
+            {fb?.overallSummary && (
+              <p className="text-sm text-[var(--dr-muted)] leading-relaxed">{fb.overallSummary}</p>
+            )}
+          </div>
+
+          {fb && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4 space-y-2">
+                <div className="font-mono text-[11px] uppercase font-bold text-emerald-500">
+                  Strengths
                 </div>
-              ))}
+                <ul className="space-y-1.5 text-xs text-[var(--dr-ink)] list-disc pl-4">
+                  {(fb.strengths || []).map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 space-y-2">
+                <div className="font-mono text-[11px] uppercase font-bold text-amber-500">
+                  Areas to Improve
+                </div>
+                <ul className="space-y-1.5 text-xs text-[var(--dr-ink)] list-disc pl-4">
+                  {(fb.areasToImprove || []).map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-xl bg-[#FF5A1F]/10 border border-[#FF5A1F]/30 p-4 space-y-2">
+                <div className="font-mono text-[11px] uppercase font-bold text-[#FF5A1F]">
+                  Recommendations
+                </div>
+                <ul className="space-y-1.5 text-xs text-[var(--dr-ink)] list-disc pl-4">
+                  {(fb.recommendations || []).map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              </div>
             </div>
           )}
 
-          <div className="space-y-2 max-h-64 overflow-y-auto border-t border-[#E4E3DC] pt-4">
-            <div className="font-mono text-xs uppercase text-[#5A606D]">Transcript</div>
+          {cov?.phaseScores && (
+            <div className="space-y-2">
+              <div className="font-mono text-xs uppercase text-[var(--dr-muted)]">
+                Coverage Breakdown ({cov.totalCovered} / {cov.totalItems} signals observed)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {Object.entries(cov.phaseScores).map(([phaseName, data]) => (
+                  <div
+                    key={phaseName}
+                    className="rounded-xl bg-[var(--dr-canvas)] border border-[var(--dr-border)] p-3 space-y-1"
+                  >
+                    <div className="font-mono text-[10px] uppercase text-[var(--dr-muted)]">
+                      {phaseName}
+                    </div>
+                    <div className="font-display text-lg font-bold">{data.score} / 4</div>
+                    <div className="font-mono text-[11px] text-[var(--dr-muted)]">
+                      {data.covered}/{data.total} covered
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {fb?.evidenceQuotes?.length > 0 && (
+            <div className="space-y-2 border-t border-[var(--dr-border)] pt-4">
+              <div className="font-mono text-xs uppercase text-[var(--dr-muted)]">
+                Evidence Quotes
+              </div>
+              <div className="space-y-2">
+                {fb.evidenceQuotes.map((q, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg bg-[var(--dr-canvas)] border border-[var(--dr-border)] px-3.5 py-2.5 text-xs"
+                  >
+                    <span className="font-medium text-[var(--dr-ink)]">
+                      &ldquo;{q.quote}&rdquo;
+                    </span>
+                    <span className="ml-2 font-mono text-[10px] text-[var(--dr-muted)]">
+                      — {q.context}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2 max-h-64 overflow-y-auto border-t border-[var(--dr-border)] pt-4">
+            <div className="font-mono text-xs uppercase text-[var(--dr-muted)]">
+              Full Transcript
+            </div>
             {(sessionView.transcript || []).map((m, idx) => (
               <div key={idx} className="text-xs leading-relaxed">
                 <span className="font-mono font-bold mr-2 uppercase text-[#FF5A1F]">{m.role}:</span>
                 <span>{m.text}</span>
+                {m.interrupted && (
+                  <span className="ml-1.5 font-mono text-[10px] text-[var(--dr-muted)]">
+                    [interrupted]
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -329,16 +655,27 @@ export function InterviewRoomPage() {
     );
   }
 
-  if (stage === 'intro') {
+  if (stage === 'call') {
     return (
       <MeetIntroView
         problemTitle={sessionView.problem?.title}
+        flowStage={sessionView.flowStage || 'warmup_intro'}
         messages={sessionView.transcript}
         streamingText={streamingText}
         aiStatus={aiStatus}
         openingWorkspace={openingWorkspace}
         timerLabel={timerLabel}
         paused={sessionView.paused}
+        micEnabled={micEnabled}
+        userSpeaking={userSpeaking}
+        micLevel={micLevel}
+        liveTranscript={liveTranscript}
+        voiceEngine={voiceEngine}
+        headsetMode={headsetMode}
+        onToggleMic={handleToggleMic}
+        onToggleHeadset={handleToggleHeadset}
+        onFlushSpeech={() => voiceRef.current?.flushTurn()}
+        onStopSpeaking={handleStopSpeaking}
         onTogglePause={handleTogglePause}
         onSendIntroReply={handleSendMessage}
         onOpenBoardManually={() => setStage('workspace')}
@@ -359,6 +696,15 @@ export function InterviewRoomPage() {
       timerLabel={timerLabel}
       paused={sessionView.paused}
       tokenUsage={sessionView.tokenUsage}
+      micEnabled={micEnabled}
+      userSpeaking={userSpeaking}
+      liveTranscript={liveTranscript}
+      voiceEngine={voiceEngine}
+      headsetMode={headsetMode}
+      onToggleMic={handleToggleMic}
+      onToggleHeadset={handleToggleHeadset}
+      onFlushSpeech={() => voiceRef.current?.flushTurn()}
+      onStopSpeaking={handleStopSpeaking}
       onTogglePause={handleTogglePause}
       onSendMessage={handleSendMessage}
       onEndInterview={handleEndInterview}

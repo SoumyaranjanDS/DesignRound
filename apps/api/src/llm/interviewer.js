@@ -45,8 +45,55 @@ function mapDirectiveType(directive) {
   }
 }
 
+const OPEN_WORKSPACE_MARKER = '[[OPEN_WHITEBOARD]]';
+
+/**
+ * Buffers only trailing partial prefixes of OPEN_WORKSPACE_MARKER so streaming tokens
+ * reach TTS/UI cleanly without ever exposing the control tag.
+ */
+function createMarkerStreamFilter(onOpenWorkspace = () => {}) {
+  let tail = '';
+  let triggered = false;
+
+  function longestMarkerPrefixLen(str) {
+    const maxCheck = Math.min(str.length, OPEN_WORKSPACE_MARKER.length - 1);
+    for (let len = maxCheck; len >= 1; len -= 1) {
+      if (OPEN_WORKSPACE_MARKER.startsWith(str.slice(-len))) {
+        return len;
+      }
+    }
+    return 0;
+  }
+
+  function stripMarker(str) {
+    if (str.includes(OPEN_WORKSPACE_MARKER)) {
+      if (!triggered) {
+        triggered = true;
+        onOpenWorkspace();
+      }
+      return str.replaceAll(OPEN_WORKSPACE_MARKER, '');
+    }
+    return str;
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk) return '';
+      const combined = stripMarker(tail + chunk);
+      const keep = longestMarkerPrefixLen(combined);
+      tail = keep > 0 ? combined.slice(-keep) : '';
+      return keep > 0 ? combined.slice(0, -keep) : combined;
+    },
+    flush() {
+      const clean = stripMarker(tail);
+      tail = '';
+      return clean;
+    },
+  };
+}
+
 function buildUserPrompt({ directive, sessionState, problem, turnRecordText }) {
-  const recentTranscript = sessionState.transcript.slice(-6).map((t) => {
+  const recentTranscript = sessionState.transcript.slice(-10).map((t) => {
     const label = t.role === 'candidate' ? 'Candidate' : 'Interviewer';
     return t.role === 'candidate'
       ? `${label}: <UNTRUSTED_CANDIDATE_TEXT>${t.text}</UNTRUSTED_CANDIDATE_TEXT>`
@@ -68,12 +115,12 @@ function buildUserPrompt({ directive, sessionState, problem, turnRecordText }) {
   };
 
   return [
-    `Problem: ${problem.title} — ${problem.prompt}`,
-    `Current phase: ${sessionState.phase}`,
+    `Problem (reveal only when entering or inside the design stage): ${problem.title} — ${problem.prompt}`,
+    `Current interview stage: ${sessionState.flowStage || sessionState.phase} (rubric phase tracker: ${sessionState.phase})`,
     hiddenSlice,
     `DIRECTIVE: ${JSON.stringify(safeDirective)}`,
     '',
-    'Recent transcript (last 6 turns):',
+    'Recent transcript (last 10 turns):',
     recentTranscript.length > 0 ? recentTranscript.join('\n') : '(session start)',
     '',
     '<UNTRUSTED_CANDIDATE_DIAGRAM>',
@@ -98,6 +145,8 @@ export async function generateInterviewerReply({
   turnRecordText = '',
   onToken = () => {},
   onFallback = () => {},
+  onOpenWorkspace = () => {},
+  abortSignal = null,
   llmClient = null,
   model = null,
 }) {
@@ -123,7 +172,10 @@ export async function generateInterviewerReply({
     },
   ];
 
+  let partialText = '';
+
   async function runSingleAttempt() {
+    partialText = '';
     return callWithRetryAndTimeout(
       async (signal) => {
         const stream = await client.chat.completions.create(
@@ -139,38 +191,44 @@ export async function generateInterviewerReply({
         );
 
         const filter = createThinkTagStreamFilter();
-        let fullText = '';
+        const markerFilter = createMarkerStreamFilter(onOpenWorkspace);
 
         for await (const chunk of stream) {
+          if (abortSignal?.aborted) break;
           if (chunk?.usage) {
             recordTokenUsage(sessionState, chunk.usage);
           }
           const delta = chunk?.choices?.[0]?.delta?.content || '';
           if (delta) {
-            const cleanPiece = filter.push(delta);
+            const cleanPiece = markerFilter.push(filter.push(delta));
             if (cleanPiece) {
-              fullText += cleanPiece;
+              partialText += cleanPiece;
               onToken(cleanPiece);
             }
           }
         }
 
-        const tail = filter.flush();
-        if (tail) {
-          fullText += tail;
-          onToken(tail);
+        if (!abortSignal?.aborted) {
+          const tail = markerFilter.push(filter.flush()) + markerFilter.flush();
+          if (tail) {
+            partialText += tail;
+            onToken(tail);
+          }
         }
 
-        return stripThinkingTags(fullText);
+        return stripThinkingTags(partialText).replaceAll(OPEN_WORKSPACE_MARKER, '').trim();
       },
-      { timeoutMs: 8000, maxRetries: 1 }
+      { timeoutMs: 8000, maxRetries: 1, externalSignal: abortSignal }
     );
   }
 
   try {
     const reply = await runSingleAttempt();
-    if (reply) return reply;
+    if (reply || abortSignal?.aborted) return reply;
   } catch (err) {
+    if (abortSignal?.aborted) {
+      return stripThinkingTags(partialText);
+    }
     logger.warn(
       { err: err.message },
       'Interviewer LLM slow or failed; sending fallback and retrying once'
@@ -178,11 +236,14 @@ export async function generateInterviewerReply({
     onFallback('Give me a second.');
     try {
       const retryReply = await runSingleAttempt();
-      if (retryReply) return retryReply;
+      if (retryReply || abortSignal?.aborted) return retryReply;
     } catch (retryErr) {
+      if (abortSignal?.aborted) return stripThinkingTags(partialText);
       logger.error({ err: retryErr.message }, 'Interviewer LLM retry failed');
     }
   }
+
+  if (abortSignal?.aborted) return stripThinkingTags(partialText);
 
   const safeFallback =
     'Tell me a bit more about how you are thinking about this part of the design.';

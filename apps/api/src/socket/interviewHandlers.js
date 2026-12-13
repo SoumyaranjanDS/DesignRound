@@ -6,13 +6,17 @@ import {
   processCursorDwell,
   processDiagramCommit,
 } from '../canvas/classifier.js';
-import { decideNextAction, getPhaseBudgetMs, SILENCE_NUDGE_MS } from '../engine/director.js';
+import { alignDeixis } from '../engine/deixis.js';
+import { getPhaseBudgetMs, SILENCE_NUDGE_MS } from '../engine/director.js';
+import { decideNaturalAction, maybeRecordIntervalNote } from '../engine/naturalFlow.js';
 import { getPhaseRubricItems } from '../engine/rubric.js';
 import { pauseSession, resumeSession } from '../engine/sessionState.js';
 import { assembleCandidateTurn } from '../engine/turnAssembler.js';
 import { evaluateCandidateTurn } from '../llm/evaluator.js';
 import { generateInterviewerReply } from '../llm/interviewer.js';
 import { toPublicSessionView } from '../sessions/sessionStore.js';
+import { transcribeAudioTurn } from '../voice/stt.js';
+import { createSentenceSplitter, synthesizeSentence } from '../voice/tts.js';
 
 function syncClassifierToSession(record, nowT) {
   const snap = getClassifierSnapshot(record.classifier, nowT);
@@ -35,7 +39,8 @@ function syncClassifierToSession(record, nowT) {
 }
 
 /**
- * Registers full M2 Socket.IO interview lifecycle + M1 canvas pipeline handlers.
+ * Registers full M2+M4+M5 Socket.IO interview lifecycle, canvas pipeline,
+ * audio STT/TTS, deixis alignment, and barge-in handlers.
  */
 export function registerInterviewHandlers(
   io,
@@ -44,11 +49,14 @@ export function registerInterviewHandlers(
     sessionStore,
     evaluator = evaluateCandidateTurn,
     interviewer = generateInterviewerReply,
+    transcriber = transcribeAudioTurn,
+    synthesizer = synthesizeSentence,
     silenceCheckIntervalMs = 5000,
   }
 ) {
   const sessionLocks = new Map();
   const activeSilenceWatchers = new Map();
+  const activeAbortControllers = new Map();
 
   function withSessionLock(sessionId, fn) {
     const prev = sessionLocks.get(sessionId) || Promise.resolve();
@@ -65,9 +73,21 @@ export function registerInterviewHandlers(
     turnRecordText,
     prevPhase,
     prevWorkspaceOpened,
+    voiceEnabled = false,
   }) {
     const { sessionState } = record;
+    const sessionId = sessionState.sessionId;
+    record.lastVoiceEnabled = voiceEnabled;
+    if (voiceEnabled) {
+      record.isPlayingAudio = true;
+    }
 
+    // Abort any leftover active stream for this session
+    activeAbortControllers.get(sessionId)?.abort();
+    const abortController = new AbortController();
+    activeAbortControllers.set(sessionId, abortController);
+
+    let openedDuringReply = !prevWorkspaceOpened && sessionState.workspaceOpened;
     if (sessionState.phase !== prevPhase) {
       io.to(roomId).emit('phase:changed', {
         phase: sessionState.phase,
@@ -76,10 +96,32 @@ export function registerInterviewHandlers(
       });
     }
 
-    if (!prevWorkspaceOpened && sessionState.workspaceOpened) {
+    if (openedDuringReply) {
       io.to(roomId).emit('workspace:open', {
         phase: sessionState.phase,
         reason: directive.meta?.reason || 'intro_complete',
+      });
+    }
+
+    const sentenceSplitter = createSentenceSplitter();
+    let ttsQueue = Promise.resolve();
+    let audioSeq = 0;
+
+    function queueTtsSentence(sentence) {
+      if (!voiceEnabled || abortController.signal.aborted) return;
+      const seq = audioSeq;
+      audioSeq += 1;
+      ttsQueue = ttsQueue.then(async () => {
+        if (abortController.signal.aborted) return;
+        const audio = await synthesizer({
+          text: sentence,
+          signal: abortController.signal,
+        });
+        if (!audio || abortController.signal.aborted) return;
+        io.to(roomId).emit('interviewer:audio', {
+          ...audio,
+          seq,
+        });
       });
     }
 
@@ -88,32 +130,234 @@ export function registerInterviewHandlers(
       sessionState,
       problem,
       turnRecordText,
+      abortSignal: abortController.signal,
+      onOpenWorkspace: () => {
+        if (sessionState.workspaceOpened) return;
+        sessionState.flowStage = 'design';
+        sessionState.phase = 'high_level';
+        sessionState.phaseStartedAt = Date.now();
+        sessionState.workspaceOpened = true;
+        openedDuringReply = true;
+      },
       onToken: (token) => {
+        if (abortController.signal.aborted) return;
         io.to(roomId).emit('interviewer:token', { token });
+        if (voiceEnabled) {
+          for (const sentence of sentenceSplitter.push(token)) {
+            queueTtsSentence(sentence);
+          }
+        }
       },
       onFallback: (fallbackText) => {
+        if (abortController.signal.aborted) return;
         io.to(roomId).emit('interviewer:token', { token: `${fallbackText} ` });
+        if (voiceEnabled) {
+          queueTtsSentence(fallbackText);
+        }
       },
     });
 
-    const doneT = Date.now();
-    sessionState.transcript.push({
-      role: 'interviewer',
-      text: replyText,
-      t: doneT,
-    });
+    if (voiceEnabled && !abortController.signal.aborted) {
+      for (const tailSentence of sentenceSplitter.flush()) {
+        queueTtsSentence(tailSentence);
+      }
+    }
 
-    await sessionStore.persist(sessionState.sessionId);
+    await ttsQueue;
+    if (activeAbortControllers.get(sessionId) === abortController) {
+      activeAbortControllers.delete(sessionId);
+    }
+
+    const doneT = Date.now();
+    const wasInterrupted = abortController.signal.aborted;
+
+    // Reset silence timer after AI finishes responding so candidate gets full thinking time
+    sessionState.lastCandidateActivityT = doneT;
+    if (wasInterrupted || !voiceEnabled) {
+      record.isPlayingAudio = false;
+    }
+
+    if (replyText) {
+      sessionState.transcript.push({
+        role: 'interviewer',
+        text: replyText,
+        t: doneT,
+        ...(wasInterrupted ? { interrupted: true } : {}),
+      });
+    }
+
+    await sessionStore.persist(sessionId);
+
+    if (
+      openedDuringReply &&
+      prevWorkspaceOpened === false &&
+      directive.meta?.openWorkspace !== true
+    ) {
+      if (sessionState.phase !== prevPhase) {
+        io.to(roomId).emit('phase:changed', {
+          phase: sessionState.phase,
+          phaseStartedAt: sessionState.phaseStartedAt,
+          budgetMs: getPhaseBudgetMs(sessionState.phase, sessionState.durationMin),
+        });
+      }
+      io.to(roomId).emit('workspace:open', {
+        phase: sessionState.phase,
+        reason: 'ai_natural_transition',
+      });
+    }
 
     io.to(roomId).emit('interviewer:done', {
       text: replyText,
       t: doneT,
+      interrupted: wasInterrupted,
       phase: sessionState.phase,
       phaseStartedAt: sessionState.phaseStartedAt,
       phaseBudgetMs: getPhaseBudgetMs(sessionState.phase, sessionState.durationMin),
       directiveIntent: directive.intent,
       workspaceOpened: sessionState.workspaceOpened,
       tokenUsage: sessionState.tokenUsage,
+    });
+  }
+
+  async function processCandidateTurn({
+    sessionId,
+    rawText,
+    speechSegment = null,
+    voiceEnabled = false,
+  }) {
+    const record = await sessionStore.load(sessionId);
+    if (!record || record.ended) return;
+
+    const problem = problemBank.getById(record.problemId);
+    if (!problem) return;
+
+    const nowMs = Date.now();
+    const { sessionState } = record;
+    if (sessionState.paused) {
+      resumeSession(sessionState, nowMs);
+    }
+
+    const silenceBeforeSec = Math.max(0, (nowMs - sessionState.lastCandidateActivityT) / 1000);
+    const durationSec = Math.max(0, (nowMs - record.turnStartT) / 1000);
+
+    const turnDwells = record.turnDwells || [];
+    const turnOps = record.turnOps || [];
+
+    // M5: Align deictic words with cursor dwells / draw events when word timestamps exist
+    const alignedText = speechSegment
+      ? alignDeixis({
+          speechSegment,
+          dwells: turnDwells,
+          changeOps: turnOps,
+          graph: sessionState.graph,
+        })
+      : rawText;
+
+    const lastInterviewerLine =
+      [...sessionState.transcript].reverse().find((m) => m.role === 'interviewer')?.text || '';
+
+    sessionState.lastCandidateActivityT = nowMs;
+    record.nudgedForCurrentSilence = false;
+    sessionState.transcript.push({
+      role: 'candidate',
+      text: alignedText,
+      t: nowMs,
+    });
+
+    const turn = assembleCandidateTurn({
+      text: alignedText,
+      durationSec,
+      silenceBeforeSec,
+      dwells: turnDwells,
+      commit: record.pendingCommit,
+      prevGraph: record.prevCommittedGraph,
+      graph: sessionState.graph,
+    });
+
+    const allPhaseItemsMap = getPhaseRubricItems(problem);
+    const uncoveredItems =
+      sessionState.flowStage === 'design'
+        ? Object.values(allPhaseItemsMap)
+            .flat()
+            .filter((it) => !sessionState.rubric[it.id]?.covered)
+        : [];
+
+    const evalContext = lastInterviewerLine
+      ? `Interviewer just asked: ${lastInterviewerLine}\n${turn.recordText}`
+      : turn.recordText;
+
+    const evalResult =
+      sessionState.flowStage === 'design'
+        ? await evaluator({
+            turnRecordText: evalContext,
+            phaseItems: uncoveredItems,
+            expectedComponents: problem.expectedComponents,
+            sessionState,
+          })
+        : { covered: [], decisions: [], factualErrors: [], askedQuestion: null };
+
+    for (const item of evalResult.covered || []) {
+      if (sessionState.rubric[item.id] && !sessionState.rubric[item.id].covered) {
+        sessionState.rubric[item.id] = {
+          covered: true,
+          t: nowMs,
+          quote: item.quote || '',
+        };
+      }
+    }
+
+    if (evalResult.askedQuestion && String(evalResult.askedQuestion).trim().length > 0) {
+      sessionState.clarifyingQuestionsCount = (sessionState.clarifyingQuestionsCount || 0) + 1;
+      if (
+        sessionState.clarifyingQuestionsCount >= 3 &&
+        sessionState.rubric.clarifying_questions &&
+        !sessionState.rubric.clarifying_questions.covered
+      ) {
+        sessionState.rubric.clarifying_questions = {
+          covered: true,
+          t: nowMs,
+          quote: evalResult.askedQuestion,
+        };
+      }
+    }
+
+    for (const dec of evalResult.decisions || []) {
+      sessionState.decisions.push({ what: dec.what, reason: dec.reason, t: nowMs });
+    }
+
+    maybeRecordIntervalNote(sessionState, {
+      evalResult,
+      turnSummary: alignedText.slice(0, 140),
+      nowMs,
+    });
+
+    const prevPhase = sessionState.phase;
+    const prevWorkspaceOpened = sessionState.workspaceOpened;
+
+    const directive = decideNaturalAction(sessionState, {
+      factualErrors: evalResult.factualErrors || [],
+      askedQuestion: evalResult.askedQuestion || null,
+      candidateText: alignedText,
+      candidatePaused: true,
+      nowMs,
+      problem,
+      voiceEnabled,
+    });
+
+    record.turnDwells = [];
+    record.turnOps = [];
+    record.pendingCommit = null;
+    record.turnStartT = nowMs;
+
+    await emitInterviewerResponse({
+      roomId: sessionId,
+      record,
+      problem,
+      directive,
+      turnRecordText: turn.recordText,
+      prevPhase,
+      prevWorkspaceOpened,
+      voiceEnabled,
     });
   }
 
@@ -129,14 +373,24 @@ export function registerInterviewHandlers(
       }
 
       const record = await sessionStore.load(sessionId);
-      if (!record || record.ended || record.sessionState.paused) return;
+      if (
+        !record ||
+        record.ended ||
+        record.sessionState.paused ||
+        record.isPlayingAudio ||
+        record.userSpeaking ||
+        activeAbortControllers.has(sessionId)
+      ) {
+        return;
+      }
 
       const nowMs = Date.now();
       const silentMs = nowMs - record.sessionState.lastCandidateActivityT;
+      const thresholdMs = record.lastVoiceEnabled ? 35_000 : SILENCE_NUDGE_MS;
       if (
         !record.nudgedForCurrentSilence &&
-        silentMs > SILENCE_NUDGE_MS &&
-        nowMs - record.lastSilenceNudgeAt > SILENCE_NUDGE_MS
+        silentMs > thresholdMs &&
+        nowMs - record.lastSilenceNudgeAt > thresholdMs
       ) {
         record.lastSilenceNudgeAt = nowMs;
         record.nudgedForCurrentSilence = true;
@@ -145,7 +399,12 @@ export function registerInterviewHandlers(
           if (!problem || record.ended || record.sessionState.paused) return;
           const prevPhase = record.sessionState.phase;
           const prevWorkspace = record.sessionState.workspaceOpened;
-          const directive = decideNextAction(record.sessionState, { nowMs, problem });
+          const directive = decideNaturalAction(record.sessionState, {
+            isSilenceNudge: true,
+            nowMs,
+            problem,
+            voiceEnabled: Boolean(record.lastVoiceEnabled),
+          });
           await emitInterviewerResponse({
             roomId: sessionId,
             record,
@@ -154,6 +413,7 @@ export function registerInterviewHandlers(
             turnRecordText: `Silence duration: ${Math.round(silentMs / 1000)} s`,
             prevPhase,
             prevWorkspaceOpened: prevWorkspace,
+            voiceEnabled: Boolean(record.lastVoiceEnabled),
           });
         });
       }
@@ -212,6 +472,40 @@ export function registerInterviewHandlers(
       socket.emit('canvas:state', getClassifierSnapshot(check.record.classifier));
     });
 
+    socket.on('call:join', async (payload) => {
+      if (!allowRate() || !authedSessionId) return;
+      const record = await sessionStore.load(authedSessionId);
+      if (!record || record.ended) return;
+
+      const voiceEnabled = Boolean(payload?.voiceEnabled);
+      record.lastVoiceEnabled = voiceEnabled;
+      record.sessionState.lastCandidateActivityT = Date.now();
+      record.nudgedForCurrentSilence = false;
+
+      if (!record.callGreetedVoice && voiceEnabled) {
+        record.callGreetedVoice = true;
+        record.isPlayingAudio = true;
+        const greeting = record.sessionState.transcript[0]?.text;
+        if (greeting) {
+          const splitter = createSentenceSplitter();
+          const sentences = [...splitter.push(greeting), ...splitter.flush()];
+          let seq = 0;
+          for (const sentence of sentences) {
+            const audio = await synthesizer({ text: sentence });
+            if (audio) {
+              io.to(authedSessionId).emit('interviewer:audio', {
+                ...audio,
+                seq,
+                turnId: 'greeting',
+              });
+              seq += 1;
+            }
+          }
+        }
+        await sessionStore.persist(authedSessionId);
+      }
+    });
+
     socket.on('change:batch', async (payload) => {
       if (!allowRate() || !authedSessionId) return;
       const parsed = SocketPayloads.changeBatch.safeParse(payload);
@@ -224,6 +518,7 @@ export function registerInterviewHandlers(
       if (!record || record.ended) return;
 
       processChangeBatch(record.classifier, parsed.data.ops);
+      record.turnOps = [...(record.turnOps || []), ...parsed.data.ops];
       const latestT = parsed.data.ops[parsed.data.ops.length - 1]?.t;
       record.sessionState.lastCandidateActivityT = Date.now();
       record.nudgedForCurrentSilence = false;
@@ -281,114 +576,111 @@ export function registerInterviewHandlers(
       }
 
       const sessionId = authedSessionId;
-      await withSessionLock(sessionId, async () => {
-        const record = await sessionStore.load(sessionId);
-        if (!record || record.ended) return;
+      await withSessionLock(sessionId, () =>
+        processCandidateTurn({
+          sessionId,
+          rawText: parsed.data.text,
+          voiceEnabled: Boolean(payload?.voiceEnabled),
+        })
+      );
+    });
 
-        const problem = problemBank.getById(record.problemId);
-        if (!problem) return;
-
-        const nowMs = Date.now();
-        const { sessionState } = record;
-        if (sessionState.paused) {
-          resumeSession(sessionState, nowMs);
-        }
-
-        const silenceBeforeSec = Math.max(0, (nowMs - sessionState.lastCandidateActivityT) / 1000);
-        const durationSec = Math.max(0, (nowMs - record.turnStartT) / 1000);
-
-        const lastInterviewerLine =
-          [...sessionState.transcript].reverse().find((m) => m.role === 'interviewer')?.text || '';
-
-        sessionState.lastCandidateActivityT = nowMs;
+    socket.on('speech:status', async (payload) => {
+      if (!authedSessionId) return;
+      const record = await sessionStore.load(authedSessionId);
+      if (!record) return;
+      record.userSpeaking = Boolean(payload?.speaking);
+      if (record.userSpeaking) {
+        record.sessionState.lastCandidateActivityT = Date.now();
         record.nudgedForCurrentSilence = false;
-        sessionState.transcript.push({
-          role: 'candidate',
-          text: parsed.data.text,
-          t: nowMs,
+      }
+    });
+
+    socket.on('playback:done', async () => {
+      if (!authedSessionId) return;
+      const record = await sessionStore.load(authedSessionId);
+      if (!record) return;
+      record.isPlayingAudio = false;
+      record.sessionState.lastCandidateActivityT = Date.now();
+    });
+
+    socket.on('audio:turn', async (payload) => {
+      if (!allowRate() || !authedSessionId) return;
+      const parsed = SocketPayloads.audioTurn.safeParse(payload);
+      if (!parsed.success) {
+        socket.emit('error', { message: 'Invalid audio:turn payload' });
+        return;
+      }
+
+      const sessionId = authedSessionId;
+      const audioBuffer = Buffer.from(parsed.data.audioBase64, 'base64');
+
+      try {
+        const speechSegment = await transcriber({
+          audioBuffer,
+          mimeType: parsed.data.mimeType,
+          startT: parsed.data.startT,
+          endT: parsed.data.endT,
         });
 
-        const turn = assembleCandidateTurn({
-          text: parsed.data.text,
-          durationSec,
-          silenceBeforeSec,
-          dwells: record.turnDwells,
-          commit: record.pendingCommit,
-          prevGraph: record.prevCommittedGraph,
-          graph: sessionState.graph,
+        if (!speechSegment?.text) {
+          socket.emit('speech:empty', { startT: parsed.data.startT, endT: parsed.data.endT });
+          return;
+        }
+
+        const record = await sessionStore.load(sessionId);
+        const displayText = record
+          ? alignDeixis({
+              speechSegment,
+              dwells: record.turnDwells || [],
+              changeOps: record.turnOps || [],
+              graph: record.sessionState.graph,
+            })
+          : speechSegment.text;
+
+        io.to(sessionId).emit('speech:transcript', {
+          ...speechSegment,
+          alignedText: displayText,
+          t: Date.now(),
         });
 
-        const allPhaseItems = getPhaseRubricItems(problem)[sessionState.phase] || [];
-        const uncoveredItems = allPhaseItems.filter((it) => !sessionState.rubric[it.id]?.covered);
-        const evalContext = lastInterviewerLine
-          ? `Interviewer just asked: ${lastInterviewerLine}\n${turn.recordText}`
-          : turn.recordText;
+        await withSessionLock(sessionId, () =>
+          processCandidateTurn({
+            sessionId,
+            rawText: speechSegment.text,
+            speechSegment,
+            voiceEnabled: true,
+          })
+        );
+      } catch (err) {
+        logger.error({ err: err.message, sessionId }, 'Voice audio:turn processing failed');
+        socket.emit('error', { message: 'Voice transcription failed. Try speaking again.' });
+      }
+    });
 
-        const evalResult = await evaluator({
-          turnRecordText: evalContext,
-          phaseItems: uncoveredItems,
-          expectedComponents: problem.expectedComponents,
-          sessionState,
-        });
+    socket.on('barge_in', async (payload) => {
+      if (!authedSessionId) return;
+      const parsed = SocketPayloads.bargeIn.safeParse(payload || { t: Date.now() });
+      if (!parsed.success) return;
 
-        const newlyCoveredItems = [];
-        for (const item of evalResult.covered || []) {
-          if (sessionState.rubric[item.id] && !sessionState.rubric[item.id].covered) {
-            sessionState.rubric[item.id] = {
-              covered: true,
-              t: nowMs,
-              quote: item.quote || '',
-            };
-            newlyCoveredItems.push(item.id);
+      const sessionId = authedSessionId;
+      const activeController = activeAbortControllers.get(sessionId);
+      if (activeController && !activeController.signal.aborted) {
+        activeController.abort();
+      } else {
+        // Playback was interrupted on client after stream finished -> mark latest interviewer turn interrupted
+        const record = await sessionStore.load(sessionId);
+        if (record) {
+          record.isPlayingAudio = false;
+          const last = record.sessionState.transcript[record.sessionState.transcript.length - 1];
+          if (last && last.role === 'interviewer' && !last.interrupted) {
+            last.interrupted = true;
+            await sessionStore.persist(sessionId);
           }
         }
+      }
 
-        if (evalResult.askedQuestion && String(evalResult.askedQuestion).trim().length > 0) {
-          sessionState.clarifyingQuestionsCount = (sessionState.clarifyingQuestionsCount || 0) + 1;
-          if (
-            sessionState.clarifyingQuestionsCount >= 3 &&
-            sessionState.rubric.clarifying_questions &&
-            !sessionState.rubric.clarifying_questions.covered
-          ) {
-            sessionState.rubric.clarifying_questions = {
-              covered: true,
-              t: nowMs,
-              quote: evalResult.askedQuestion,
-            };
-            newlyCoveredItems.push('clarifying_questions');
-          }
-        }
-
-        for (const dec of evalResult.decisions || []) {
-          sessionState.decisions.push({ what: dec.what, reason: dec.reason, t: nowMs });
-        }
-
-        const prevPhase = sessionState.phase;
-        const prevWorkspaceOpened = sessionState.workspaceOpened;
-
-        const directive = decideNextAction(sessionState, {
-          factualErrors: evalResult.factualErrors || [],
-          askedQuestion: evalResult.askedQuestion || null,
-          newlyCoveredItems,
-          candidatePaused: true,
-          nowMs,
-          problem,
-        });
-
-        record.turnDwells = [];
-        record.pendingCommit = null;
-        record.turnStartT = nowMs;
-
-        await emitInterviewerResponse({
-          roomId: sessionId,
-          record,
-          problem,
-          directive,
-          turnRecordText: turn.recordText,
-          prevPhase,
-          prevWorkspaceOpened,
-        });
-      });
+      io.to(sessionId).emit('interviewer:aborted', { t: parsed.data.t });
     });
 
     socket.on('session:pause', async (payload) => {
@@ -422,6 +714,7 @@ export function registerInterviewHandlers(
       const parsed = SocketPayloads.sessionEnd.safeParse(payload);
       if (!parsed.success || parsed.data.sessionId !== authedSessionId) return;
 
+      activeAbortControllers.get(authedSessionId)?.abort();
       const record = await sessionStore.load(authedSessionId);
       if (!record) return;
       const ended = await sessionStore.endSession(authedSessionId, record.sessionToken);
@@ -430,6 +723,7 @@ export function registerInterviewHandlers(
       io.to(authedSessionId).emit('session:ended', {
         session: toPublicSessionView(ended.record, ended.problem),
         coverage: ended.coverageSummary,
+        detailedFeedback: ended.detailedFeedback,
       });
     });
 

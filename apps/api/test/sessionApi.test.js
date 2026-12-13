@@ -41,26 +41,59 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
     expect(valid.body.session.transcript).toHaveLength(1);
   });
 
-  it('rejects unauthorized socket join and runs user:text -> evaluator -> director -> streaming interviewer + workspace:open', async () => {
-    const app = createApp();
+  it('rejects unauthorized socket join and runs call:join -> warmup -> theory -> workspace:open -> session:end', async () => {
+    const app = createApp({
+      feedbackLlmClient: {
+        chat: {
+          completions: {
+            create: async () => ({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      overallSummary: 'Solid warmup and structured URL shortener transition.',
+                      strengths: ['Clear index tradeoff explanation'],
+                      areasToImprove: ['Quantify QPS earlier'],
+                      recommendations: ['Walk through write/read paths next'],
+                      evidenceQuotes: [{ quote: 'B-tree indexes', context: 'Theory warmup' }],
+                    }),
+                  },
+                },
+              ],
+            }),
+          },
+        },
+      },
+    });
     const httpServer = createServer(app);
     const ioServer = new Server(httpServer);
 
+    let turnCount = 0;
     registerInterviewHandlers(ioServer, {
       problemBank: app.locals.problemBank,
       sessionStore: app.locals.sessionStore,
       silenceCheckIntervalMs: 0,
+      synthesizer: async () => ({
+        audioBase64: Buffer.from('RIFFfake').toString('base64'),
+        mimeType: 'audio/wav',
+        voice: 'troy',
+      }),
       evaluator: async () => ({
         covered: [{ id: 'restated_problem', quote: 'We are designing a bit.ly URL shortener' }],
         decisions: [],
         factualErrors: [],
         askedQuestion: null,
       }),
-      interviewer: async ({ onToken }) => {
+      interviewer: async ({ onToken, onOpenWorkspace }) => {
+        turnCount += 1;
+        if (turnCount === 3) {
+          onOpenWorkspace?.();
+        }
         const msg =
-          'Great framing. Let us start with requirements—what scale are you designing for?';
-        onToken('Great framing. ');
-        onToken('Let us start with requirements—what scale are you designing for?');
+          turnCount === 3
+            ? 'Great, let us design a URL shortener together on the whiteboard.'
+            : `Question ${turnCount}: tell me about databases and caching.`;
+        onToken(msg);
         return msg;
       },
     });
@@ -87,11 +120,13 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
     expect(badErr.message).toContain('Unauthorized');
     badClient.close();
 
-    // Authorized join + user:text turn
+    // Authorized join + call:join + 3 natural warmup turns -> workspace:open -> session:end
     const client = ioClient(url, { transports: ['websocket'] });
     const events = [];
 
-    await new Promise((resolve) => {
+    const endedPayload = await new Promise((resolve) => {
+      let step = 0;
+
       client.on('connect', () => {
         client.emit('session:join', {
           sessionId: created.body.sessionId,
@@ -101,11 +136,19 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
 
       client.on('session:state', (state) => {
         events.push({ type: 'session:state', state });
-        client.emit('user:text', {
-          type: 'user_text',
-          text: 'We are designing a bit.ly URL shortener.',
-          t: Date.now(),
-        });
+        client.emit('call:join', { voiceEnabled: true });
+      });
+
+      client.on('interviewer:audio', (payload) => {
+        events.push({ type: 'interviewer:audio', payload });
+        if (payload.turnId === 'greeting' && step === 0) {
+          step = 1;
+          client.emit('user:text', {
+            type: 'user_text',
+            text: 'Hi, I am Alex, a backend engineer with 4 years of experience.',
+            t: Date.now(),
+          });
+        }
       });
 
       client.on('workspace:open', (payload) => events.push({ type: 'workspace:open', payload }));
@@ -113,17 +156,54 @@ describe('Session security, REST endpoints, and live Socket.IO interview loop', 
       client.on('interviewer:token', (payload) =>
         events.push({ type: 'interviewer:token', payload })
       );
+
       client.on('interviewer:done', (payload) => {
         events.push({ type: 'interviewer:done', payload });
-        resolve();
+        if (step === 1) {
+          step = 2;
+          client.emit('user:text', {
+            type: 'user_text',
+            text: 'B-tree indexes speed up range lookups at the cost of write amplification.',
+            t: Date.now(),
+          });
+        } else if (step === 2) {
+          step = 3;
+          client.emit('user:text', {
+            type: 'user_text',
+            text: 'Consistent hashing avoids shuffling most keys when nodes scale.',
+            t: Date.now(),
+          });
+        } else if (step === 3) {
+          step = 4;
+          client.emit('session:end', { sessionId: created.body.sessionId });
+        }
+      });
+
+      client.on('session:ended', (payload) => {
+        events.push({ type: 'session:ended', payload });
+        resolve(payload);
       });
     });
 
+    expect(
+      events.some((e) => e.type === 'interviewer:audio' && e.payload.turnId === 'greeting')
+    ).toBe(true);
     expect(events.some((e) => e.type === 'workspace:open')).toBe(true);
-    expect(events.find((e) => e.type === 'phase:changed')?.payload.phase).toBe('requirements');
-    const done = events.find((e) => e.type === 'interviewer:done')?.payload;
-    expect(done.workspaceOpened).toBe(true);
-    expect(done.text).toContain('requirements');
+    expect(events.find((e) => e.type === 'phase:changed')?.payload.phase).toBe('high_level');
+
+    const doneEvents = events.filter((e) => e.type === 'interviewer:done').map((e) => e.payload);
+    expect(doneEvents).toHaveLength(3);
+    expect(doneEvents[0].workspaceOpened).toBe(false);
+    expect(doneEvents[1].workspaceOpened).toBe(false);
+    expect(doneEvents[2].workspaceOpened).toBe(true);
+    expect(doneEvents[2].text).toContain('URL shortener');
+
+    expect(endedPayload.detailedFeedback).toBeTruthy();
+    expect(typeof endedPayload.detailedFeedback.overallSummary).toBe('string');
+    expect(Array.isArray(endedPayload.detailedFeedback.strengths)).toBe(true);
+    expect(Array.isArray(endedPayload.detailedFeedback.areasToImprove)).toBe(true);
+    expect(Array.isArray(endedPayload.detailedFeedback.recommendations)).toBe(true);
+    expect(endedPayload.detailedFeedback.coverage).toBeTruthy();
 
     client.close();
     ioServer.close();

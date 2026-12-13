@@ -10,12 +10,17 @@ import { createSessionStore } from './sessions/sessionStore.js';
 import { createApiRouter } from './routes/apiRoutes.js';
 import { logger } from '../config/logger.js';
 
-export function createApp({ problemBank = null, sessionStore = null } = {}) {
+export function createApp({
+  problemBank = null,
+  sessionStore = null,
+  feedbackLlmClient = null,
+} = {}) {
   const env = getEnv();
   const app = express();
 
   const resolvedProblems = problemBank || loadProblemBank();
-  const resolvedStore = sessionStore || createSessionStore({ problemBank: resolvedProblems });
+  const resolvedStore =
+    sessionStore || createSessionStore({ problemBank: resolvedProblems, feedbackLlmClient });
 
   const allowedOrigins = new Set(
     String(env.clientOrigin || 'http://localhost:5173')

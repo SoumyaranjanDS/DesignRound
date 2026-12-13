@@ -24,6 +24,7 @@ export function getEnv() {
     smartModel: process.env.SMART_MODEL || model,
     voiceServiceUrl: process.env.VOICE_SERVICE_URL || 'http://localhost:8000',
     endpointSilenceMs: Number(process.env.ENDPOINT_SILENCE_MS || 900),
+    sessionTokenCap: Number(process.env.SESSION_TOKEN_CAP || 200_000),
   };
 }
 

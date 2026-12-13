@@ -1,0 +1,196 @@
+import crypto from 'node:crypto';
+import { createClassifierState, getClassifierSnapshot } from '../canvas/classifier.js';
+import { getPhaseBudgetMs } from '../engine/director.js';
+import { computeDeterministicCoverage } from '../engine/rubric.js';
+import { createSessionState } from '../engine/sessionState.js';
+import { toPublicProblem } from '../problems/problemBank.js';
+import { getEnv } from '../../config/env.js';
+import { getRedisClient } from '../../config/redis.js';
+import { logger } from '../../config/logger.js';
+
+const SESSION_TTL_SEC = 60 * 60 * 4; // 4 hours
+
+function safeTokenEqual(a = '', b = '') {
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Strips server-only rubric descriptions, hiddenRequirements, and probes.
+ */
+export function toPublicSessionView(record, problem) {
+  const { sessionState, ended, coverageSummary } = record;
+  return {
+    sessionId: sessionState.sessionId,
+    problem: toPublicProblem(problem),
+    durationMin: sessionState.durationMin,
+    startedAt: sessionState.startedAt,
+    phase: sessionState.phase,
+    phaseStartedAt: sessionState.phaseStartedAt,
+    phaseBudgetMs: getPhaseBudgetMs(sessionState.phase, sessionState.durationMin),
+    paused: sessionState.paused,
+    pausedAt: sessionState.pausedAt,
+    pausedTotalMs: sessionState.pausedTotalMs,
+    workspaceOpened: sessionState.workspaceOpened,
+    transcript: sessionState.transcript,
+    graph: sessionState.graph,
+    tokenUsage: sessionState.tokenUsage,
+    ended: Boolean(ended),
+    coverageSummary: coverageSummary || null,
+  };
+}
+
+function hydrateClassifier(snapshot) {
+  const classifier = createClassifierState();
+  if (!snapshot) return classifier;
+  classifier.graph = snapshot.graph || { nodes: [], edges: [], notes: [] };
+  classifier.revisions = snapshot.revisions || [];
+  classifier.pendingProbes = snapshot.pendingProbes || [];
+  classifier.abandonedNotes = snapshot.abandonedNotes || [];
+  classifier.archivedAttempts = snapshot.archivedAttempts || [];
+  classifier.scratchDiscardedCount = snapshot.scratchDiscardedCount || 0;
+  classifier.lastDiagramCommitT = snapshot.lastDiagramCommitT ?? null;
+  return classifier;
+}
+
+/**
+ * Manages active sessions with unguessable IDs + tokens, Redis persistence (when connected),
+ * and automatic in-memory fallback for tests or offline Redis.
+ */
+export function createSessionStore({ problemBank } = {}) {
+  const memory = new Map();
+
+  async function persist(sessionId) {
+    const record = memory.get(sessionId);
+    if (!record) return;
+
+    const redis = getRedisClient();
+    if (!redis || redis.status !== 'ready') return;
+
+    try {
+      const payload = JSON.stringify({
+        sessionToken: record.sessionToken,
+        problemId: record.problemId,
+        sessionState: record.sessionState,
+        classifierSnapshot: getClassifierSnapshot(record.classifier),
+        ended: record.ended,
+        coverageSummary: record.coverageSummary || null,
+      });
+      await redis.set(`designround:session:${sessionId}`, payload, 'EX', SESSION_TTL_SEC);
+    } catch (err) {
+      logger.warn({ err: err.message, sessionId }, 'Failed to persist session to Redis');
+    }
+  }
+
+  async function load(sessionId) {
+    if (memory.has(sessionId)) {
+      return memory.get(sessionId);
+    }
+
+    const redis = getRedisClient();
+    if (!redis || redis.status !== 'ready') return null;
+
+    try {
+      const raw = await redis.get(`designround:session:${sessionId}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const record = {
+        sessionToken: parsed.sessionToken,
+        problemId: parsed.problemId,
+        sessionState: parsed.sessionState,
+        classifier: hydrateClassifier(parsed.classifierSnapshot),
+        turnDwells: [],
+        pendingCommit: null,
+        prevCommittedGraph: parsed.sessionState.graph || { nodes: [], edges: [], notes: [] },
+        turnStartT: parsed.sessionState.lastCandidateActivityT || Date.now(),
+        ended: Boolean(parsed.ended),
+        coverageSummary: parsed.coverageSummary || null,
+        lastSilenceNudgeAt: 0,
+        nudgedForCurrentSilence: false,
+      };
+      memory.set(sessionId, record);
+      return record;
+    } catch (err) {
+      logger.warn({ err: err.message, sessionId }, 'Failed to load session from Redis');
+      return null;
+    }
+  }
+
+  async function createSession({ problemId = 'url-shortener', durationMin = 45 } = {}) {
+    const problem = problemBank.getById(problemId) || problemBank.listAll()[0];
+    if (!problem) {
+      throw new Error('No problems available in problem bank');
+    }
+
+    const sessionId = crypto.randomUUID();
+    const sessionToken = crypto.randomBytes(24).toString('hex');
+    const startedAt = Date.now();
+
+    const { sessionTokenCap } = getEnv();
+    const sessionState = createSessionState({
+      sessionId,
+      problem,
+      durationMin,
+      startedAt,
+      tokenCap: sessionTokenCap,
+    });
+
+    const openingGreeting = `Hi, I am your DesignRound interviewer. Today let's work on this: ${problem.prompt} Before we open the whiteboard, tell me in your own words how you understand the problem.`;
+    sessionState.transcript.push({
+      role: 'interviewer',
+      text: openingGreeting,
+      t: startedAt,
+    });
+
+    const record = {
+      sessionToken,
+      problemId: problem.id,
+      sessionState,
+      classifier: createClassifierState(),
+      turnDwells: [],
+      pendingCommit: null,
+      prevCommittedGraph: { nodes: [], edges: [], notes: [] },
+      turnStartT: startedAt,
+      ended: false,
+      coverageSummary: null,
+      lastSilenceNudgeAt: 0,
+      nudgedForCurrentSilence: false,
+    };
+
+    memory.set(sessionId, record);
+    await persist(sessionId);
+
+    return { record, problem };
+  }
+
+  async function verifySession(sessionId, sessionToken) {
+    if (!sessionId || !sessionToken) return { ok: false, reason: 'missing_credentials' };
+    const record = await load(sessionId);
+    if (!record) return { ok: false, reason: 'not_found' };
+    if (!safeTokenEqual(record.sessionToken, sessionToken)) {
+      return { ok: false, reason: 'unauthorized' };
+    }
+    const problem = problemBank.getById(record.problemId);
+    return { ok: true, record, problem };
+  }
+
+  async function endSession(sessionId, sessionToken) {
+    const check = await verifySession(sessionId, sessionToken);
+    if (!check.ok) return check;
+    const { record, problem } = check;
+    record.ended = true;
+    record.coverageSummary = computeDeterministicCoverage(record.sessionState, problem);
+    await persist(sessionId);
+    return { ok: true, record, problem, coverageSummary: record.coverageSummary };
+  }
+
+  return {
+    createSession,
+    verifySession,
+    persist,
+    load,
+    endSession,
+  };
+}

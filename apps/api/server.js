@@ -6,23 +6,27 @@ import { getEnv } from './config/env.js';
 import { connectDB } from './config/db.js';
 import { connectRedis } from './config/redis.js';
 import { logger } from './config/logger.js';
+import { registerInterviewHandlers } from './src/socket/interviewHandlers.js';
 
 const env = getEnv();
 const app = createApp();
 const httpServer = createServer(app);
 
+const allowedOrigins = String(env.clientOrigin || 'http://localhost:5173')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 const io = new Server(httpServer, {
   cors: {
-    origin: env.clientOrigin,
+    origin: allowedOrigins,
     credentials: true,
   },
 });
 
-io.on('connection', (socket) => {
-  logger.debug({ socketId: socket.id }, 'Socket connected');
-  socket.on('ping:sync', (cb) => {
-    if (typeof cb === 'function') cb({ serverTime: Date.now() });
-  });
+registerInterviewHandlers(io, {
+  problemBank: app.locals.problemBank,
+  sessionStore: app.locals.sessionStore,
 });
 
 async function start() {
